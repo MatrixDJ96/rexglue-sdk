@@ -179,6 +179,11 @@ class VulkanDevice : public rex::NonCopyable {
     // VK_EXT_robustness2
 
     bool nullDescriptor = false;
+
+    // VK_EXT_extended_dynamic_state3
+
+    bool extendedDynamicState3ColorBlendEnable = false;
+    bool extendedDynamicState3ColorBlendEquation = false;
   };
 
   /**
@@ -208,6 +213,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_EXT_memory_budget = false;
     bool ext_EXT_custom_border_color = false;
     bool ext_EXT_robustness2 = false;
+    bool ext_EXT_extended_dynamic_state3 = false;
     bool ext_1_3_KHR_maintenance4 = false;
     bool ext_1_3_KHR_dynamic_rendering = false;
   };
@@ -235,6 +241,7 @@ class VulkanDevice : public rex::NonCopyable {
 #include "gpu/xenos/host/vulkan/functions/device_1_1_khr_bind_memory2.inc"
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_maintenance4.inc"
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_dynamic_rendering.inc"
+#include "gpu/xenos/host/vulkan/functions/device_ext_extended_dynamic_state3.inc"
 #undef REX_VK_FUNCTION_PROMOTED
 #undef REX_VK_FUNCTION
   };

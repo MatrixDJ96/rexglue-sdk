@@ -341,6 +341,19 @@ class DeferredCommandBuffer {
     std::memcpy(args.blend_constants, blend_constants, sizeof(f32) * 4);
   }
 
+  // Requires VK_EXT_extended_dynamic_state3.
+  void CmdVkSetColorBlend(const VkPipelineColorBlendAttachmentState* attachments) {
+    auto& args = *reinterpret_cast<ArgsVkSetColorBlend*>(
+        WriteCommand(Command::kVkSetColorBlend, sizeof(ArgsVkSetColorBlend)));
+    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+      const VkPipelineColorBlendAttachmentState& attachment = attachments[i];
+      args.enables[i] = attachment.blendEnable;
+      args.equations[i] = {attachment.srcColorBlendFactor, attachment.dstColorBlendFactor,
+                           attachment.colorBlendOp,        attachment.srcAlphaBlendFactor,
+                           attachment.dstAlphaBlendFactor, attachment.alphaBlendOp};
+    }
+  }
+
   void CmdVkSetDepthBias(f32 depth_bias_constant_factor, f32 depth_bias_clamp,
                          f32 depth_bias_slope_factor) {
     auto& args = *reinterpret_cast<ArgsVkSetDepthBias*>(
@@ -416,6 +429,7 @@ class DeferredCommandBuffer {
     kVkPushConstants,
     kVkResetQueryPool,
     kVkSetBlendConstants,
+    kVkSetColorBlend,
     kVkSetDepthBias,
     kVkSetScissor,
     kVkSetStencilCompareMask,
@@ -594,6 +608,11 @@ class DeferredCommandBuffer {
 
   struct ArgsVkSetBlendConstants {
     f32 blend_constants[4];
+  };
+
+  struct ArgsVkSetColorBlend {
+    VkBool32 enables[xenos::kMaxColorRenderTargets];
+    VkColorBlendEquationEXT equations[xenos::kMaxColorRenderTargets];
   };
 
   struct ArgsVkSetDepthBias {
