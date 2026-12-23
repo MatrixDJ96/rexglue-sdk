@@ -107,6 +107,37 @@ REX_TEST_CASE("A function that runs into the next function ends with a tail call
   CHECK(code.find("return;", call) != std::string::npos);
 }
 
+REX_TEST_CASE("A fall through calls the next function when that one starts with a call",
+              "[codegen]") {
+  constexpr u32 kCallPlus8 = 0x48000009;
+  ScannerFixture fixture({kNop, kNop, kCallPlus8, kBlr, kBlr});
+  auto& graph = fixture.ctx->graph;
+  FunctionNode* first = graph.AddFunction(kBase, 16, FunctionAuthority::kPData, true);
+  FunctionNode* second = graph.AddFunction(kBase + 8, 8, FunctionAuthority::kDiscovered, true);
+  FunctionNode* callee = graph.AddFunction(kBase + 16, 4, FunctionAuthority::kDiscovered, true);
+  REQUIRE(first != nullptr);
+  REQUIRE(second != nullptr);
+  REQUIRE(callee != nullptr);
+
+  BlockDiscoveryResult result = fixture.Discover({kBase, kBase + 8, kBase + 16});
+  for (const auto& branch : result.unresolved_jumps) {
+    graph.AddUnresolvedJumpToFunction(kBase, branch.site, branch.target, branch.is_call,
+                                      branch.is_conditional);
+  }
+  // Discovery also adds the calls in the rest of the .pdata range, here at the fall through.
+  graph.AddUnresolvedJumpToFunction(kBase, kBase + 8, kBase + 16, true, false);
+  first->Discover(std::move(result.blocks), std::move(result.instructions),
+                  std::move(result.labels));
+  first->SetFallThroughs(std::move(result.fall_throughs));
+  first->Seal();
+
+  const EmitContext emit{fixture.ctx->GetBinary(), fixture.ctx->GetConfig(), graph,
+                         fixture.ctx->GetLimits(), 0};
+  const std::string code = first->EmitCpp(emit);
+  CHECK(code.find("sub_82000008(ctx, base);") != std::string::npos);
+  CHECK(code.find("sub_82000010(ctx, base);") == std::string::npos);
+}
+
 REX_TEST_CASE("A conditional branch to another function keeps its condition", "[codegen]") {
   constexpr u32 kBranchEqualPlus12 = 0x419A000C;
   ScannerFixture fixture({kBranchEqualPlus12, kNop, kNop, kBranchEqualPlus12, kBlr, kNop, kBlr});

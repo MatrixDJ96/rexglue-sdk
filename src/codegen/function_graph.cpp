@@ -739,11 +739,12 @@ std::string FunctionNode::EmitCpp(const EmitContext& ctx) const {
         BuilderContext builder_ctx{
             body, ctx, *this, insn, block_end, data, local_variables, csr_state, nullptr, &mmio};
         const FunctionNode* next = ctx.graph.GetFunction(block_end);
-        if (has_fall_through) {
-          builder_ctx.EmitFunctionCall(block_end);
-          EmitPrintln(body, "\treturn;");
-        } else if (next && !next->IsImport()) {
+        // Not by the call target of block_end, which can be the one of a call at that address.
+        if (next && !next->IsImport()) {
           builder_ctx.EmitCallToFunction(*next);
+          EmitPrintln(body, "\treturn;");
+        } else if (has_fall_through) {
+          builder_ctx.EmitFunctionCall(block_end);
           EmitPrintln(body, "\treturn;");
         } else if (last.opcode != rex::codegen::detail::Opcode::bl &&
                    last.opcode != rex::codegen::detail::Opcode::bla) {
