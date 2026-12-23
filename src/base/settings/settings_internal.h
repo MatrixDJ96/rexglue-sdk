@@ -103,6 +103,7 @@ struct SettingsRegistry::State {
   std::map<std::string, SettingBase*, std::less<>> settings;
   std::map<std::string, ConsoleCommand*, std::less<>> commands;
   std::map<std::string, std::string, std::less<>> aliases;
+  std::set<std::string, std::less<>> saved_aliases; /**< The old names that Save writes. */
   std::map<std::string, std::array<std::optional<std::string>, kSettingLayerCount>, std::less<>>
       waiting;
   /**

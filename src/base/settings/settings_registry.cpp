@@ -327,6 +327,11 @@ void SettingsRegistry::AddAlias(std::string_view old_name, std::string_view new_
   state_->aliases[std::string(old_name)] = std::string(new_name);
 }
 
+void SettingsRegistry::SaveUnderAlias(std::string_view old_name) {
+  std::lock_guard lock(state_->mutex);
+  state_->saved_aliases.emplace(old_name);
+}
+
 bool SettingsRegistry::IsAlias(std::string_view name) const {
   std::lock_guard lock(state_->mutex);
   return state_->aliases.contains(name);
