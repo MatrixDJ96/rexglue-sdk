@@ -307,7 +307,7 @@ A source can refer to a setting before its class is registered. Driver modules l
 
 `SettingsRegistry::AddAlias(old_name, new_name)` makes an old name apply to the new setting from the config file, the command line, the console overlay and `SetText`. The environment is read only under the new name. A name that is a registered setting is never an alias, and the call gives a notice and changes nothing. Use it when you rename a setting, so config files and command lines that use the old name keep working. For example, after a rename of `mixer.volume` to `mixer.gain`, call `AddAlias("mixer.volume", "mixer.gain")`.
 
-- The app logs a warning for each use of an old name once the log is open.
+- The app logs a warning for each use of an old name once the log is open. A name given to `SaveUnderAlias` gives none in the config file or on the command line.
 - An alias to an empty name marks a removed setting. Its values are ignored with a warning.
 - The SDK's own old names work before the class that declares the new name registers. For example, `bind.console` applies to `ui.bind.console`.
 
@@ -319,16 +319,18 @@ See [Old Names](../reference/cvars.md#old-names) for the SDK list. `log.file` ac
 
 The SDK saves only from the **Save to config** button of the settings overlay. The button writes to the config file that the app loaded. A shutdown saves nothing. To save that file at other times, call `rex::app::SaveSettings()` from `rex/app/app.h`. It works from any thread and returns an error when no app has run `Init`. To write another file, call `Save` with its path.
 
-`Save` merges into the existing file and removes its comments. It writes each setting under its current name, with one table per scope. What it writes for a setting depends on the layer of the value.
+`Save` merges into the existing file and removes its comments. It writes each setting under its current name, or under the old name given to `SettingsRegistry::SaveUnderAlias`, with one table per scope. What it writes for a setting depends on the layer of the value.
 
 | Layer of the value | Entry in the file |
 |---|---|
 | file or runtime | Written, including a value equal to the default. |
 | default or title | Removed. A value that your code set before launch is never saved. |
 | environment, command line or lock | Left as it is. A user who starts with `--gpu.vsync=false` keeps the `gpu.vsync` entry of the file. |
-| any layer, on a `kNoSave` setting | Removed. |
+| environment or command line, on a `kNoSave` setting | Left as it is. |
+| any other layer, on a `kNoSave` setting | Removed. |
 
-- A key that no registered setting holds stays as it is, including an old name.
+- A key that no registered setting holds stays as it is.
+- The other names of a setting that `Save` writes or removes are removed, so the file holds each setting once. When a file holds two names of one setting, `Load` takes the one that `Save` does not write, because it was written later.
 - A file that fails to parse is left untouched, and `Save` returns the error with the line and column.
 - Two saves to one file, in one process or two, run one after the other.
 

@@ -122,10 +122,12 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
   /**
    * Merges the settings the player or the console set into a TOML file. A setting at the file or
    * runtime layer writes its entry, including a value equal to its default. A setting at the
-   * default or title layer, and a setting marked kNoSave, removes its entry. A setting at the
-   * environment, command line or lock layer leaves the entry as the file holds it, and so does a
-   * key with no registered setting. A file that does not parse is left untouched. A save waits
-   * briefly for another save to the same file, and writes the file without its comments.
+   * default or title layer removes its entry. A setting at the environment, command line or lock
+   * layer leaves the entry as the file holds it, and so does a key with no registered setting. A
+   * setting marked kNoSave removes its entry, except at the environment or command line layer. An
+   * entry written or removed loses its other names too, so the file holds each setting once. A file
+   * that does not parse is left untouched. A save waits briefly for another save to the same file,
+   * and writes the file without its comments.
    *
    * @param file The config file. A missing file starts empty.
    * @return Ok, or an error when the file does not parse, a setting cannot be written or the file
@@ -134,8 +136,10 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
   [[nodiscard]] virtual Result<void> Save(const std::filesystem::path& file) const = 0;
 
   /**
-   * Reads a TOML file into a layer. Old names apply through the alias table. A refused value, an
-   * array key and app.config_file are skipped with a notice and the rest applies.
+   * Reads a TOML file into a layer. Old names apply through the alias table. Of two names of one
+   * setting the one that Save does not write wins: Save leaves one name, so the other was written
+   * later. A refused value, an array key and app.config_file are skipped with a notice and the rest
+   * applies.
    *
    * @param file The config file.
    * @param layer The layer the values apply at.
@@ -167,6 +171,13 @@ class REX_API SettingsRegistry final : public ISettingsRegistry {
   void AddAlias(std::string_view old_name, std::string_view new_name) override;
 
   [[nodiscard]] bool IsAlias(std::string_view name) const override;
+
+  /**
+   * Makes Save write a setting under its old name, for files that other programs edit by that name.
+   *
+   * @param old_name A name given to AddAlias.
+   */
+  void SaveUnderAlias(std::string_view old_name);
 
   [[nodiscard]] Result<void> Reset(std::string_view name) override;
 

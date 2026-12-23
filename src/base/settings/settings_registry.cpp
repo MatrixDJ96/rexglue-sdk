@@ -276,7 +276,10 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
         return Ok();
       }
       resolved = alias->second;
-      state_->notices.push_back(std::format("{} is now {}", name, resolved));
+      // Save writes these old names itself, so nobody can rename them in the file.
+      if (!state_->saved_aliases.contains(name)) {
+        state_->notices.push_back(std::format("{} is now {}", name, resolved));
+      }
     }
     auto it = state_->settings.find(resolved);
     if (it == state_->settings.end()) {
@@ -325,6 +328,11 @@ void SettingsRegistry::AddAlias(std::string_view old_name, std::string_view new_
     return;
   }
   state_->aliases[std::string(old_name)] = std::string(new_name);
+}
+
+void SettingsRegistry::SaveUnderAlias(std::string_view old_name) {
+  std::lock_guard lock(state_->mutex);
+  state_->saved_aliases.emplace(old_name);
 }
 
 bool SettingsRegistry::IsAlias(std::string_view name) const {

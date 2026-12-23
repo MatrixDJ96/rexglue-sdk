@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <format>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <thread>
 
@@ -85,8 +87,9 @@ bool ParseNumber(const std::string& text, T& out) {
   return ec == std::errc() && end == text.data() + text.size();
 }
 
-Result<void> InsertValue(toml::table& table, const SettingBase& setting, const std::string& text) {
-  const std::string key(SplitName(setting.GetName()).back());
+Result<void> InsertValue(toml::table& table, const SettingBase& setting, std::string_view name,
+                         const std::string& text) {
+  const std::string key(SplitName(name).back());
   const auto invalid = [&] {
     return Err(ErrorCategory::kConfig,
                std::format("cannot save {}, '{}' is not a number", setting.GetName(), text));
@@ -214,25 +217,46 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
   toml::table root = std::move(*parsed);
   {
     std::lock_guard registry_lock(state_->mutex);
+    std::multimap<std::string_view, std::string_view> old_names;
+    for (const auto& [old_name, name] : state_->aliases) {
+      if (!state_->settings.contains(old_name)) {
+        old_names.emplace(name, old_name);
+      }
+    }
     for (auto& [name, setting] : state_->settings) {
       const SettingEntry entry = setting->GetEntry();
-      if (setting->GetConstraints().no_save) {
+      std::string_view file_name = name;
+      const auto remove = [&] {
         RemoveEntry(root, name);
+        for (auto [it, end] = old_names.equal_range(name); it != end; ++it) {
+          RemoveEntry(root, it->second);
+          if (state_->saved_aliases.contains(it->second)) {
+            file_name = it->second;
+          }
+        }
+      };
+      if (setting->GetConstraints().no_save) {
+        // The option of this start leaves the player's own value in the file.
+        if (entry.layer != SettingLayer::kEnvironment &&
+            entry.layer != SettingLayer::kCommandLine) {
+          remove();
+        }
         continue;
       }
       switch (entry.layer) {
         case SettingLayer::kFile:
         case SettingLayer::kRuntime: {
-          auto table = TableFor(root, name);
+          remove();
+          auto table = TableFor(root, file_name);
           if (!table) {
             return std::unexpected(table.error());
           }
-          REX_TRY_VOID(InsertValue(**table, *setting, entry.text));
+          REX_TRY_VOID(InsertValue(**table, *setting, file_name, entry.text));
           break;
         }
         case SettingLayer::kDefault:
         case SettingLayer::kTitle:
-          RemoveEntry(root, name);
+          remove();
           break;
         default:
           break;
@@ -265,6 +289,20 @@ Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLa
     return alias != state_->aliases.end() && !state_->settings.contains(name) ? alias->second
                                                                               : name;
   };
+  std::map<std::string, std::string> saved_names;
+  {
+    std::lock_guard lock(state_->mutex);
+    for (const std::string& old_name : state_->saved_aliases) {
+      if (const auto alias = state_->aliases.find(old_name); alias != state_->aliases.end()) {
+        saved_names.emplace(alias->second, old_name);
+      }
+    }
+  }
+  std::ranges::stable_partition(leaves, [&](const auto& leaf) {
+    const std::string name = resolve_alias(leaf.first);
+    const auto saved = saved_names.find(name);
+    return leaf.first == (saved == saved_names.end() ? name : saved->second);
+  });
   for (auto& [name, text] : leaves) {
     if (resolve_alias(name) == kConfigFileSetting) {
       state_->AddNotice(std::format("{}: {} cannot be set from the config file, so it is ignored",

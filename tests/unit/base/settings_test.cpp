@@ -1842,6 +1842,91 @@ REX_TEST_CASE("settings: reset removes the saved entry", "[base][settings]") {
   CHECK_FALSE(Contains(ReadText(file), "count"));
 }
 
+// An owner of its own: the old names outlive a test and would change what others save and load.
+class RenamedOwner final : public rex::SettingOwner {
+ public:
+  RenamedOwner() : SettingOwner("renamed") {}
+  REX_SETTING(rex::f64, gain, 1.0, "Gain");
+  REX_SETTING(rex::i32, count, 3, "Count");
+};
+
+class UnsavedOwner final : public rex::SettingOwner {
+ public:
+  UnsavedOwner() : SettingOwner("unsaved") {}
+  REX_SETTING(std::string, plugin, "", "Plugin", rex::kNoSave);
+};
+
+REX_TEST_CASE("settings: save leaves a setting under one name", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_old_name_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "old_count = 5\nold_gain = 0.25\n[renamed]\ngain = 0.5\n");
+  RunInInit([&] {
+    RenamedOwner renamed;
+    REQUIRE(REX_SETTINGS().Register(renamed));
+    REX_SETTINGS().AddAlias("old_count", "renamed.count");
+    REX_SETTINGS().AddAlias("old_gain", "renamed.gain");
+    REX_SETTINGS().SaveUnderAlias("old_gain");
+    REQUIRE(renamed.count.Set(SettingLayer::kRuntime, 12));
+    REQUIRE(renamed.gain.Set(SettingLayer::kRuntime, 0.75));
+    REQUIRE(REX_SETTINGS().Save(file));
+    const std::string text = ReadText(file);
+    CHECK_FALSE(Contains(text, "old_count"));
+    CHECK(Contains(text, "[renamed]\ncount = 12"));
+    CHECK(Contains(text, "old_gain = 0.75"));
+    CHECK_FALSE(Contains(text, "\ngain"));
+  });
+}
+
+REX_TEST_CASE("settings: save keeps an unsaved setting that an option of this start hides",
+              "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_hidden_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "old_plugin = \"a\"\n");
+  RunInInit([&] {
+    UnsavedOwner unsaved;
+    REQUIRE(REX_SETTINGS().Register(unsaved));
+    REX_SETTINGS().AddAlias("old_plugin", "unsaved.plugin");
+    REQUIRE(unsaved.plugin.Set(SettingLayer::kCommandLine, "b"));
+    REQUIRE(REX_SETTINGS().Save(file));
+    CHECK(Contains(ReadText(file), "old_plugin = 'a'"));
+  });
+  RunInInit([&] {
+    UnsavedOwner unsaved;
+    REQUIRE(REX_SETTINGS().Register(unsaved));
+    REX_SETTINGS().AddAlias("old_plugin", "unsaved.plugin");
+    REQUIRE(REX_SETTINGS().Load(file));
+    REQUIRE(REX_SETTINGS().Save(file));
+    CHECK_FALSE(Contains(ReadText(file), "old_plugin"));
+  });
+}
+
+REX_TEST_CASE("settings: load applies an old name over the new one", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_load_old_name_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "a_count = 5\n[renamed]\ncount = 12\n");
+  RunInInit([&] {
+    RenamedOwner renamed;
+    REQUIRE(REX_SETTINGS().Register(renamed));
+    REX_SETTINGS().AddAlias("a_count", "renamed.count");
+    REQUIRE(REX_SETTINGS().Load(file));
+    CHECK(renamed.count.Get() == 5);
+  });
+}
+
+REX_TEST_CASE("settings: load applies the new name over one save writes", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_load_saved_name_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "old_gain = 0.5\n[renamed]\ngain = 0.25\n");
+  RunInInit([&] {
+    RenamedOwner renamed;
+    REQUIRE(REX_SETTINGS().Register(renamed));
+    REX_SETTINGS().AddAlias("old_gain", "renamed.gain");
+    REX_SETTINGS().SaveUnderAlias("old_gain");
+    REQUIRE(REX_SETTINGS().Load(file));
+    CHECK(renamed.gain.Get() == 0.25);
+  });
+}
+
 REX_TEST_CASE("settings: save keeps unknown and unregistered keys", "[base][settings]") {
   rex::test::TempFolder temp("rex_settings_save_unknown_");
   const auto file = temp.path / "config.toml";

@@ -360,6 +360,30 @@ REX_TEST_CASE("old log.file path converts", "[base][aliases]") {
   app.Finish();
 }
 
+REX_TEST_CASE("an old name that Save writes gives no notice", "[base][aliases]") {
+  HarnessApp app;
+  rex::log::LogCaptureSink sink;
+  rex::ScopeGuard sink_guard;
+  app.configure = [&](rex::SettingsRegistry&) -> rex::Result<void> {
+    sink_guard = REX_LOGGER().AddSink(sink);
+    REX_SETTINGS().AddAlias("noted_name", "log.file_name");
+    REX_SETTINGS().AddAlias("saved_name", "log.file_name");
+    REX_SETTINGS().SaveUnderAlias("saved_name");
+    CHECK(REX_SETTINGS().SetText(SettingLayer::kFile, "noted_name", "a.log"));
+    CHECK(REX_SETTINGS().SetText(SettingLayer::kFile, "saved_name", "b.log"));
+    return rex::Ok();
+  };
+  app.init = [&]() -> rex::Result<void> {
+    CHECK(REX_LOGGER().file_name.Get() == "b.log");
+    CHECK(Count(sink, "noted_name is now log.file_name") == 1);
+    CHECK(Count(sink, "saved_name is now") == 0);
+    sink_guard.Reset();
+    return rex::Ok();
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
 REX_TEST_CASE("old log.file bool keeps its meaning", "[base][aliases]") {
   HarnessApp app;
   app.configure = [&](rex::SettingsRegistry&) -> rex::Result<void> {
