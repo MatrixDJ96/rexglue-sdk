@@ -268,7 +268,10 @@ struct Instruction {
   /** Reports whether this is a conditional branch. Unconditional branches have BO=20. */
   bool IsConditional() const;
 
-  /** Reports whether this is tw or twi with a TO field of 31. */
+  /**
+   * Reports whether this is tw or twi with a TO field of 31. The debug services 20, 25 and 26 do
+   * not count, because execution goes on after them.
+   */
   bool IsTrapAlways() const;
 
   /**
