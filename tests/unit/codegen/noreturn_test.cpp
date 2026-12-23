@@ -33,6 +33,8 @@ constexpr u32 kLiR3One = 0x38600001;
 constexpr u32 kAddiR3One = 0x38630001;
 constexpr u32 kMtctrR11 = 0x7D6903A6;
 constexpr u32 kBctr = 0x4E800420;
+constexpr u32 kDebugPrintTrap = 0x0FE00014;
+constexpr u32 kDebugBreakTrap = 0x0FE00016;
 constexpr u32 kImportFunctionRecord = 1u << 24;
 constexpr u32 kExTerminateThread = 0x19;
 constexpr u32 kKeDelayExecutionThread = 0x5A;
@@ -203,5 +205,18 @@ REX_TEST_CASE("A conditional branch whose condition is ignored ends the path lik
   AddFunction(image, kBlr);
   const auto tree = Generate(std::move(image), kKeDelayExecutionThread);
   CHECK_FALSE(Calls(tree, 2));
+  CHECK_FALSE(Calls(tree, 6));
+}
+
+REX_TEST_CASE("A debug print trap returns and a debug break trap does not", "[codegen][noreturn]") {
+  Image image;
+  AddFunction(image, BranchLink(1, 8));
+  AddFunction(image, kBlr);
+  AddFunction(image, BranchLink(5, 10));
+  AddFunction(image, kBlr);
+  AddFunction(image, kBlr, kDebugPrintTrap);
+  AddFunction(image, kBlr, kDebugBreakTrap);
+  const auto tree = Generate(std::move(image), kKeDelayExecutionThread);
+  CHECK(Calls(tree, 2));
   CHECK_FALSE(Calls(tree, 6));
 }

@@ -176,8 +176,11 @@ bool Instruction::IsBranchAlways() const {
 
 bool Instruction::IsTrapAlways() const {
   constexpr u32 kTrapAlways = 31;
-  if (opcode == Opcode::twi)
-    return D.RT == kTrapAlways;
+  if (opcode == Opcode::twi) {
+    const i32 service = D.RA == 0 ? D.SIMM() : 0;
+    const bool returns = service == 20 || service == 25 || service == 26;
+    return D.RT == kTrapAlways && !returns;
+  }
   return opcode == Opcode::tw && X.RT == kTrapAlways;
 }
 
