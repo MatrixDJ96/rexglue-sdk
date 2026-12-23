@@ -45,6 +45,7 @@ add_executable(
   gpu/shader_constant_overrides_test.cpp
   gpu/vulkan_blend_factor_test.cpp
   gpu/draw_range_gather_test.cpp
+  gpu/stencil_bits_test.cpp
   gpu/dxbc_operand_test.cpp
   gpu/present_policy_test.cpp
   gpu/vblank_pacing_test.cpp

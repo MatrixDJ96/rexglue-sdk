@@ -29,6 +29,7 @@
 
 #include "gpu/xenos/fable2/clear_4x.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/render_target/stencil_bits.h"
 #include "gpu/xenos/tile_merge.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
@@ -326,6 +327,10 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
     VkImage GetImage() const { return image_; }
 
+    /** The stencil bits that can be set in a depth render target. */
+    StencilBits& GetStencilBits() { return stencil_bits_; }
+    const StencilBits& GetStencilBits() const { return stencil_bits_; }
+
     VkImageView GetViewDepthColor() const { return view_depth_color_; }
     VkImageView GetViewDepthStencil() const { return view_depth_stencil_; }
     VkImageView GetViewColorTransferSeparate() const { return view_color_transfer_separate_; }
@@ -372,6 +377,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    private:
     VulkanRenderTargetCache& render_target_cache_;
 
+    StencilBits stencil_bits_;
     VkImage image_;
     VkDeviceMemory memory_;
 
@@ -787,6 +793,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @return Pointer to the pipelines, or null if failed to create a pipeline.
    */
   VkPipeline const* GetTransferPipelines(TransferPipelineKey key);
+
+  /** Returns the stencil bits that a transfer to a depth render target can set. */
+  static u8 GetTransferStencilBits(const Transfer& transfer);
 
   /**
    * Performs ownership transfers for render targets. Each render target and vector may be null

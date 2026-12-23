@@ -1777,6 +1777,15 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
                                        depth_and_color_render_targets, GetLastUpdateTransfers());
 
       if (depth_and_color_render_targets[0]) {
+        const xenos::RegisterFile& regs = GetRegisterFile();
+        static_cast<VulkanRenderTarget*>(depth_and_color_render_targets[0])
+            ->GetStencilBits()
+            .Add(GetStencilBitsSetByDraw(
+                normalized_depth_control, regs.Get<xenos::reg::RB_STENCILREFMASK>(),
+                regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF)));
+      }
+
+      if (depth_and_color_render_targets[0]) {
         render_pass_key.depth_and_color_used |= 1 << 0;
         render_pass_key.depth_format = depth_and_color_render_targets[0]->GetKey().GetDepthFormat();
       }
@@ -4667,6 +4676,13 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipeline
   return transfer_pipelines_.emplace(key, pipelines).first->second.data();
 }
 
+u8 VulkanRenderTargetCache::GetTransferStencilBits(const Transfer& transfer) {
+  const auto& source = *static_cast<const VulkanRenderTarget*>(transfer.source);
+  return source.GetKey().is_depth
+             ? source.GetStencilBits().Get(transfer.start_tiles, transfer.end_tiles)
+             : UINT8_MAX;
+}
+
 void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     u32 render_target_count, RenderTarget* const* render_targets,
     const std::vector<Transfer>* render_target_transfers,
@@ -5119,6 +5135,19 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
         REX_ASSERT(transfer_rectangle_count != 0);
         it = it_merged_last;
 
+        // Every pass covers the whole area, and most titles set few bits of the stencil. The area
+        // was cleared to zero.
+        u8 transfer_stencil_bits = 0;
+        if (kTransferModes[static_cast<size_t>(it->shader_key.mode)].output ==
+            TransferOutput::kStencilBit) {
+          for (auto it_merged = it_merged_first; it_merged <= it_merged_last; ++it_merged) {
+            transfer_stencil_bits |= GetTransferStencilBits(it_merged->transfer);
+          }
+          if (!transfer_stencil_bits) {
+            continue;
+          }
+        }
+
         REX_ASSERT(it->transfer.source != nullptr);
         auto& source_vulkan_rt = *static_cast<VulkanRenderTarget*>(it->transfer.source);
         auto host_depth_source_vulkan_rt =
@@ -5317,6 +5346,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           for (u32 k = 0; k < static_cast<u32>(transfer_is_stencil_bit ? 8 : 1); ++k) {
             if (transfer_is_stencil_bit) {
               u32 transfer_stencil_bit = static_cast<u32>(1) << k;
+              if (!(transfer_stencil_bits & transfer_stencil_bit)) {
+                continue;
+              }
               command_buffer.CmdVkPushConstants(
                   transfer_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
                   sizeof(u32) *
@@ -5329,6 +5361,22 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
             command_buffer.CmdVkDraw(transfer_vertex_count, 1, 0, 0);
           }
         }
+      }
+    }
+
+    if (dest_rt_key.is_depth) {
+      StencilBits& dest_stencil_bits = dest_vulkan_rt.GetStencilBits();
+      for (const Transfer& transfer : current_transfers) {
+        const auto& source_vulkan_rt = *static_cast<const VulkanRenderTarget*>(transfer.source);
+        if (source_vulkan_rt.GetKey().is_depth) {
+          dest_stencil_bits.Copy(source_vulkan_rt.GetStencilBits(), transfer.start_tiles,
+                                 transfer.end_tiles);
+        } else {
+          dest_stencil_bits.Replace(transfer.start_tiles, transfer.end_tiles, UINT8_MAX);
+        }
+      }
+      if (resolve_clear_needed) {
+        dest_stencil_bits.Add(static_cast<u8>(render_target_resolve_clear_values[i]));
       }
     }
 
