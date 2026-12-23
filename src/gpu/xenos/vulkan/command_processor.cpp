@@ -3484,6 +3484,8 @@ void VulkanCommandProcessor::BindExternalGraphicsPipeline(VkPipeline pipeline,
   if (!keep_dynamic_blend_constants) {
     dynamic_blend_constants_update_needed_ = true;
   }
+  // External pipelines have static color blending.
+  dynamic_color_blend_update_needed_ = true;
   if (!keep_dynamic_stencil_mask_ref) {
     dynamic_stencil_compare_mask_front_update_needed_ = true;
     dynamic_stencil_compare_mask_back_update_needed_ = true;
@@ -5145,6 +5147,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     dynamic_scissor_update_needed_ = true;
     dynamic_depth_bias_update_needed_ = true;
     dynamic_blend_constants_update_needed_ = true;
+    dynamic_color_blend_update_needed_ = true;
     dynamic_stencil_compare_mask_front_update_needed_ = true;
     dynamic_stencil_compare_mask_back_update_needed_ = true;
     dynamic_stencil_write_mask_front_update_needed_ = true;
@@ -5925,6 +5928,18 @@ void VulkanCommandProcessor::UpdateDynamicState(
       std::memcpy(dynamic_blend_constants_, blend_constants, sizeof(f32) * 4);
       deferred_command_buffer_.CmdVkSetBlendConstants(dynamic_blend_constants_);
       dynamic_blend_constants_update_needed_ = false;
+    }
+
+    if (const VkPipelineColorBlendAttachmentState* color_blend =
+            pipeline_cache_->GetDynamicColorBlend()) {
+      const size_t color_blend_size = sizeof(dynamic_color_blend_);
+      dynamic_color_blend_update_needed_ |=
+          std::memcmp(dynamic_color_blend_.data(), color_blend, color_blend_size) != 0;
+      if (dynamic_color_blend_update_needed_) {
+        std::memcpy(dynamic_color_blend_.data(), color_blend, color_blend_size);
+        deferred_command_buffer_.CmdVkSetColorBlend(color_blend);
+        dynamic_color_blend_update_needed_ = false;
+      }
     }
 
     // Masks and references are always dynamic in guest pipelines, so they are set before any draw.

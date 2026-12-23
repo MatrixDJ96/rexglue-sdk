@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -99,6 +100,10 @@ bool VulkanPipelineCache::Initialize() {
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
 
   shader_translator_ = CreateShaderTranslator();
+
+  dynamic_color_blend_ = !edram_fragment_shader_interlock &&
+                         vulkan_device->GetProperties().extendedDynamicState3ColorBlendEnable &&
+                         vulkan_device->GetProperties().extendedDynamicState3ColorBlendEquation;
 
   if (edram_fragment_shader_interlock) {
     std::vector<u8> depth_only_fragment_shader_code =
@@ -271,6 +276,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           shader_translations_needed.emplace(
               pipeline_stored_description.description.pixel_shader_hash,
               pipeline_stored_description.description.pixel_shader_modification);
+          PipelineDescription sibling;
+          if (GetEarlyTestSibling(pipeline_stored_description.description, sibling)) {
+            shader_translations_needed.emplace(sibling.pixel_shader_hash,
+                                               sibling.pixel_shader_modification);
+          }
         }
       }
       pipeline_stored_descriptions.resize(pipeline_storage_kept_count);
@@ -392,6 +402,13 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           shader->AnalyzeUcode(state.ucode_disasm_buffer, dump_shaders_path);
         }
         for (auto it = group.begin; it != group.end; ++it) {
+          // Only a sibling asks for early tests in a shader that can't have them.
+          if (shader->GetType() == xenos::ShaderType::kPixel &&
+              !shader->IsImplicitEarlyZWriteAllowed() &&
+              SPIRVShaderTranslator::Modification(it->second).pixel.depth_stencil_mode ==
+                  SPIRVShaderTranslator::Modification::DepthStencilMode::kEarlyHint) {
+            continue;
+          }
           bool translation_is_new = false;
           auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
               shader->GetOrCreateTranslation(it->second, &translation_is_new));
@@ -417,7 +434,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   pipeline_creations.reserve(pipeline_stored_descriptions.size());
   for (const PipelineStoredDescription& pipeline_stored_description :
        pipeline_stored_descriptions) {
-    const PipelineDescription& pipeline_description = pipeline_stored_description.description;
+    PipelineDescription pipeline_description = pipeline_stored_description.description;
+    RemoveDynamicColorBlend(pipeline_description);
 
     auto find_it = pipelines_.find(pipeline_description);
     if (find_it != pipelines_.end()) {
@@ -506,6 +524,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
         created_pipeline_count.load(), pipeline_creations.size(),
         (rex::Clock::GetHostTickCount() - pipeline_creation_start) * 1000 /
             rex::Clock::GetHostTickFrequency());
+
+    // In the background, the game starts without waiting for these.
+    for (const PipelineCreationArguments& creation_arguments : pipeline_creations) {
+      QueueEarlyTestSibling(creation_arguments.pipeline->first);
+    }
   }
 
   platform::ResetStorageFile(
@@ -856,6 +879,11 @@ bool VulkanPipelineCache::ConfigurePipeline(
                 static_cast<u32>(primitive_processing_result.host_primitive_reset_enabled),
                 render_pass_key.key);
   }
+  if (dynamic_color_blend_) {
+    std::ranges::fill(current_color_blend_, VkPipelineColorBlendAttachmentState{});
+    GetColorBlendAttachments(description, current_color_blend_.data());
+    RemoveDynamicColorBlend(description);
+  }
   if (last_pipeline_ && last_pipeline_->first == description) {
     bool last_pending = last_pipeline_->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline last_pipeline = last_pipeline_->second.pipeline.load(std::memory_order_acquire);
@@ -889,6 +917,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
     REX_PERF_INC("pipeline_cache_hits");
     // A pending pipeline is being created on a creation thread, and its draws are skipped.
     bool pending = it->second.is_placeholder.load(std::memory_order_acquire);
+    if (std::exchange(it->second.is_undrawn_sibling, false)) {
+      StorePipelineDescription(description);
+      if (pending) {
+        std::lock_guard<std::mutex> lock(creation_request_lock_);
+        if (auto queued = creation_queue_.Take(it->second)) {
+          queued->priority = async_priority;
+          creation_queue_.push(*queued);
+        }
+      }
+    }
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     if (!pending && found_pipeline == VK_NULL_HANDLE) {
       PipelineCreationArguments creation_arguments;
@@ -938,18 +976,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
     REX_PERF_INC("pipelines_created_on_gpu_thread");
   }
 
-  if (storage_.pipeline_file.is_open()) {
-    REX_ASSERT(storage_.write_thread != nullptr);
-    storage_.pipeline_file_flush_needed = true;
-    {
-      std::lock_guard<std::mutex> lock(storage_.write_request_lock);
-      storage_.write_pipeline_queue.emplace_back();
-      PipelineStoredDescription& stored_description = storage_.write_pipeline_queue.back();
-      stored_description.description_hash = description.GetHash();
-      stored_description.description = description;
-    }
-    storage_.write_request_cond.notify_all();
-  }
+  StorePipelineDescription(description);
+  QueueEarlyTestSibling(description);
   last_pipeline_ = &pipeline;
   pipeline_out = pipeline.second.pipeline.load(std::memory_order_acquire);
   pipeline_layout_out = pipeline.second.pipeline_layout.load(std::memory_order_acquire);
@@ -957,6 +985,22 @@ bool VulkanPipelineCache::ConfigurePipeline(
     *pipeline_handle_out = &pipeline.second;
   }
   return pipeline_layout_out != nullptr && (pipeline_out != VK_NULL_HANDLE || use_async);
+}
+
+void VulkanPipelineCache::StorePipelineDescription(const PipelineDescription& description) {
+  if (!storage_.pipeline_file.is_open()) {
+    return;
+  }
+  REX_ASSERT(storage_.write_thread != nullptr);
+  storage_.pipeline_file_flush_needed = true;
+  {
+    std::lock_guard<std::mutex> lock(storage_.write_request_lock);
+    storage_.write_pipeline_queue.emplace_back();
+    PipelineStoredDescription& stored_description = storage_.write_pipeline_queue.back();
+    stored_description.description_hash = description.GetHash();
+    stored_description.description = description;
+  }
+  storage_.write_request_cond.notify_all();
 }
 
 void VulkanPipelineCache::AwaitPipelineCreation() {
@@ -979,18 +1023,16 @@ void VulkanPipelineCache::AwaitPipelineCreation() {
 void VulkanPipelineCache::WaitForPipeline(void* handle) {
   const auto* pipeline = reinterpret_cast<const Pipeline*>(handle);
   std::unique_lock<std::mutex> lock(creation_request_lock_);
-  // Help creating the queued pipelines (highest priority first) until the needed one exists, or has
-  // been attempted.
   while (pipeline->is_placeholder.load(std::memory_order_acquire)) {
-    if (creation_queue_.empty()) {
+    const std::optional<PipelineCreationArguments> creation_arguments =
+        creation_queue_.Take(*pipeline);
+    if (!creation_arguments) {
       // The pipeline is being created by a background thread - wait for it to finish.
       creation_finished_cond_.wait(lock);
       continue;
     }
-    const PipelineCreationArguments creation_arguments = creation_queue_.top();
-    creation_queue_.pop();
     lock.unlock();
-    CreateQueuedPipeline(creation_arguments);
+    CreateQueuedPipeline(*creation_arguments);
     REX_PERF_INC("pipelines_created_on_gpu_thread");
     lock.lock();
   }
@@ -2633,6 +2675,140 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   return true;
 }
 
+void VulkanPipelineCache::GetColorBlendAttachments(
+    const PipelineDescription& description,
+    VkPipelineColorBlendAttachmentState* attachments_out) const {
+  static const VkBlendFactor kBlendFactorMap[] = {
+      VK_BLEND_FACTOR_ZERO,
+      VK_BLEND_FACTOR_ONE,
+      VK_BLEND_FACTOR_SRC_COLOR,
+      VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+      VK_BLEND_FACTOR_DST_COLOR,
+      VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+      VK_BLEND_FACTOR_SRC_ALPHA,
+      VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+      VK_BLEND_FACTOR_DST_ALPHA,
+      VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
+      VK_BLEND_FACTOR_CONSTANT_COLOR,
+      VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
+      VK_BLEND_FACTOR_CONSTANT_ALPHA,
+      VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA,
+      VK_BLEND_FACTOR_SRC_ALPHA_SATURATE,
+  };
+  // 8 entries because 3 bits from the guest index it directly.
+  static const VkBlendOp kBlendOpMap[] = {VK_BLEND_OP_ADD,
+                                          VK_BLEND_OP_SUBTRACT,
+                                          VK_BLEND_OP_MIN,
+                                          VK_BLEND_OP_MAX,
+                                          VK_BLEND_OP_REVERSE_SUBTRACT,
+                                          VK_BLEND_OP_ADD,
+                                          VK_BLEND_OP_ADD,
+                                          VK_BLEND_OP_ADD};
+  REX_ASSERT(command_processor_.GetVulkanDevice()->GetProperties().independentBlend);
+  u32 color_rts_remaining = description.render_pass_key.depth_and_color_used >> 1;
+  u32 color_rt_index;
+  while (rex::bit_scan_forward(color_rts_remaining, &color_rt_index)) {
+    color_rts_remaining &= ~(static_cast<u32>(1) << color_rt_index);
+    VkPipelineColorBlendAttachmentState& color_blend_attachment = attachments_out[color_rt_index];
+    const PipelineRenderTarget& color_rt = description.render_targets[color_rt_index];
+    if (color_rt.src_color_blend_factor != PipelineBlendFactor::kOne ||
+        color_rt.dst_color_blend_factor != PipelineBlendFactor::kZero ||
+        color_rt.color_blend_op != xenos::BlendOp::kAdd ||
+        color_rt.src_alpha_blend_factor != PipelineBlendFactor::kOne ||
+        color_rt.dst_alpha_blend_factor != PipelineBlendFactor::kZero ||
+        color_rt.alpha_blend_op != xenos::BlendOp::kAdd) {
+      color_blend_attachment.blendEnable = VK_TRUE;
+      color_blend_attachment.srcColorBlendFactor =
+          kBlendFactorMap[static_cast<u32>(color_rt.src_color_blend_factor)];
+      color_blend_attachment.dstColorBlendFactor =
+          kBlendFactorMap[static_cast<u32>(color_rt.dst_color_blend_factor)];
+      color_blend_attachment.colorBlendOp = kBlendOpMap[static_cast<u32>(color_rt.color_blend_op)];
+      color_blend_attachment.srcAlphaBlendFactor =
+          kBlendFactorMap[static_cast<u32>(color_rt.src_alpha_blend_factor)];
+      color_blend_attachment.dstAlphaBlendFactor =
+          kBlendFactorMap[static_cast<u32>(color_rt.dst_alpha_blend_factor)];
+      color_blend_attachment.alphaBlendOp = kBlendOpMap[static_cast<u32>(color_rt.alpha_blend_op)];
+    }
+    color_blend_attachment.colorWriteMask =
+        static_cast<VkColorComponentFlags>(color_rt.color_write_mask);
+  }
+}
+
+void VulkanPipelineCache::RemoveDynamicColorBlend(PipelineDescription& description) const {
+  if (!dynamic_color_blend_ || description.rasterizer_discard) {
+    return;
+  }
+  u32 color_rts_remaining = description.render_pass_key.depth_and_color_used >> 1;
+  u32 color_rt_index;
+  while (rex::bit_scan_forward(color_rts_remaining, &color_rt_index)) {
+    color_rts_remaining &= ~(static_cast<u32>(1) << color_rt_index);
+    PipelineRenderTarget& render_target = description.render_targets[color_rt_index];
+    render_target.src_color_blend_factor = PipelineBlendFactor::kOne;
+    render_target.dst_color_blend_factor = PipelineBlendFactor::kZero;
+    render_target.color_blend_op = xenos::BlendOp::kAdd;
+    render_target.src_alpha_blend_factor = PipelineBlendFactor::kOne;
+    render_target.dst_alpha_blend_factor = PipelineBlendFactor::kZero;
+    render_target.alpha_blend_op = xenos::BlendOp::kAdd;
+  }
+}
+
+bool VulkanPipelineCache::GetEarlyTestSibling(const PipelineDescription& description,
+                                              PipelineDescription& sibling_out) const {
+  using DepthStencilMode = SPIRVShaderTranslator::Modification::DepthStencilMode;
+  if (creation_threads_.empty() ||
+      !command_processor_.GetXenosSettings().async_shader_compilation.Get() ||
+      !description.pixel_shader_hash ||
+      render_target_cache_.GetPath() != RenderTargetCache::Path::kHostRenderTargets) {
+    return false;
+  }
+  SPIRVShaderTranslator::Modification modification(description.pixel_shader_modification);
+  if (modification.pixel.depth_stencil_mode == DepthStencilMode::kEarlyHint) {
+    modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
+  } else if (modification.pixel.depth_stencil_mode == DepthStencilMode::kNoModifiers) {
+    modification.pixel.depth_stencil_mode = DepthStencilMode::kEarlyHint;
+  } else {
+    return false;
+  }
+  sibling_out = description;
+  sibling_out.pixel_shader_modification = modification.value;
+  return true;
+}
+
+void VulkanPipelineCache::QueueEarlyTestSibling(const PipelineDescription& description) {
+  PipelineDescription sibling;
+  if (!GetEarlyTestSibling(description, sibling) || pipelines_.contains(sibling)) {
+    return;
+  }
+  auto shader_it = shaders_.find(sibling.pixel_shader_hash);
+  // The guest's alpha test only changes the mode of shaders like these.
+  if (shader_it == shaders_.end() || !shader_it->second->IsUcodeAnalyzed() ||
+      !shader_it->second->IsImplicitEarlyZWriteAllowed() ||
+      !shader_it->second->IsColorTargetWritten(0)) {
+    return;
+  }
+  auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
+      shader_it->second->GetOrCreateTranslation(sibling.pixel_shader_modification));
+  if (!translation->IsTranslated() && !TranslateAnalyzedShader(*shader_translator_, *translation)) {
+    return;
+  }
+  auto& pipeline = *pipelines_.emplace(sibling, Pipeline()).first;
+  PipelineCreationArguments creation_arguments;
+  if (!TryGetPipelineCreationArgumentsForDescription(sibling, &pipeline, creation_arguments)) {
+    pipelines_.erase(sibling);
+    return;
+  }
+  creation_arguments.priority = pipeline_priority::kPriorityLowest;
+  pipeline.second.is_undrawn_sibling = true;
+  pipeline.second.pipeline_layout.store(creation_arguments.pipeline_layout,
+                                        std::memory_order_release);
+  pipeline.second.is_placeholder.store(true, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(creation_request_lock_);
+    creation_queue_.push(creation_arguments);
+  }
+  creation_request_cond_.notify_one();
+}
+
 bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creation_arguments) {
   if (creation_arguments.pipeline->second.pipeline.load(std::memory_order_acquire) !=
       VK_NULL_HANDLE) {
@@ -2940,70 +3116,12 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   VkPipelineColorBlendAttachmentState color_blend_attachments[xenos::kMaxColorRenderTargets] = {};
   if (!edram_fragment_shader_interlock) {
     u32 color_rts_used = description.render_pass_key.depth_and_color_used >> 1;
-    {
-      static const VkBlendFactor kBlendFactorMap[] = {
-          VK_BLEND_FACTOR_ZERO,
-          VK_BLEND_FACTOR_ONE,
-          VK_BLEND_FACTOR_SRC_COLOR,
-          VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
-          VK_BLEND_FACTOR_DST_COLOR,
-          VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
-          VK_BLEND_FACTOR_SRC_ALPHA,
-          VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-          VK_BLEND_FACTOR_DST_ALPHA,
-          VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
-          VK_BLEND_FACTOR_CONSTANT_COLOR,
-          VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
-          VK_BLEND_FACTOR_CONSTANT_ALPHA,
-          VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA,
-          VK_BLEND_FACTOR_SRC_ALPHA_SATURATE,
-      };
-      // 8 entries because 3 bits from the guest index it directly.
-      static const VkBlendOp kBlendOpMap[] = {VK_BLEND_OP_ADD,
-                                              VK_BLEND_OP_SUBTRACT,
-                                              VK_BLEND_OP_MIN,
-                                              VK_BLEND_OP_MAX,
-                                              VK_BLEND_OP_REVERSE_SUBTRACT,
-                                              VK_BLEND_OP_ADD,
-                                              VK_BLEND_OP_ADD,
-                                              VK_BLEND_OP_ADD};
-      REX_ASSERT(vulkan_device->GetProperties().independentBlend);
-      u32 color_rts_remaining = color_rts_used;
-      u32 color_rt_index;
-      while (rex::bit_scan_forward(color_rts_remaining, &color_rt_index)) {
-        color_rts_remaining &= ~(static_cast<u32>(1) << color_rt_index);
-        VkPipelineColorBlendAttachmentState& color_blend_attachment =
-            color_blend_attachments[color_rt_index];
-        const PipelineRenderTarget& color_rt = description.render_targets[color_rt_index];
-        if (color_rt.src_color_blend_factor != PipelineBlendFactor::kOne ||
-            color_rt.dst_color_blend_factor != PipelineBlendFactor::kZero ||
-            color_rt.color_blend_op != xenos::BlendOp::kAdd ||
-            color_rt.src_alpha_blend_factor != PipelineBlendFactor::kOne ||
-            color_rt.dst_alpha_blend_factor != PipelineBlendFactor::kZero ||
-            color_rt.alpha_blend_op != xenos::BlendOp::kAdd) {
-          color_blend_attachment.blendEnable = VK_TRUE;
-          color_blend_attachment.srcColorBlendFactor =
-              kBlendFactorMap[static_cast<u32>(color_rt.src_color_blend_factor)];
-          color_blend_attachment.dstColorBlendFactor =
-              kBlendFactorMap[static_cast<u32>(color_rt.dst_color_blend_factor)];
-          color_blend_attachment.colorBlendOp =
-              kBlendOpMap[static_cast<u32>(color_rt.color_blend_op)];
-          color_blend_attachment.srcAlphaBlendFactor =
-              kBlendFactorMap[static_cast<u32>(color_rt.src_alpha_blend_factor)];
-          color_blend_attachment.dstAlphaBlendFactor =
-              kBlendFactorMap[static_cast<u32>(color_rt.dst_alpha_blend_factor)];
-          color_blend_attachment.alphaBlendOp =
-              kBlendOpMap[static_cast<u32>(color_rt.alpha_blend_op)];
-        }
-        color_blend_attachment.colorWriteMask =
-            static_cast<VkColorComponentFlags>(color_rt.color_write_mask);
-      }
-    }
+    GetColorBlendAttachments(description, color_blend_attachments);
     color_blend_state.attachmentCount = 32 - rex::lzcnt(color_rts_used);
     color_blend_state.pAttachments = color_blend_attachments;
   }
 
-  std::array<VkDynamicState, 7> dynamic_states;
+  std::array<VkDynamicState, 9> dynamic_states;
   VkPipelineDynamicStateCreateInfo dynamic_state;
   dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
   dynamic_state.pNext = nullptr;
@@ -3019,6 +3137,10 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
     dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK;
     dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
     dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
+  }
+  if (dynamic_color_blend_) {
+    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT;
+    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT;
   }
 
   VkPipelineTessellationStateCreateInfo tessellation_state = {};

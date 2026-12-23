@@ -889,6 +889,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   f32 dynamic_depth_bias_constant_factor_;
   f32 dynamic_depth_bias_slope_factor_;
   f32 dynamic_blend_constants_[4];
+  std::array<VkPipelineColorBlendAttachmentState, xenos::kMaxColorRenderTargets>
+      dynamic_color_blend_;
   /**
    * Front and back stencil values start equal, for portability subset hosts.
    */
@@ -902,6 +904,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool dynamic_scissor_update_needed_;
   bool dynamic_depth_bias_update_needed_;
   bool dynamic_blend_constants_update_needed_;
+  bool dynamic_color_blend_update_needed_;
   bool dynamic_stencil_compare_mask_front_update_needed_;
   bool dynamic_stencil_compare_mask_back_update_needed_;
   bool dynamic_stencil_write_mask_front_update_needed_;

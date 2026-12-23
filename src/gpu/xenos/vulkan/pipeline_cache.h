@@ -16,6 +16,8 @@
 #endif
 #include <xxhash.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -26,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <set>
 #include <thread>
@@ -101,13 +104,20 @@ class VulkanPipelineCache {
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
       const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
+  /**
+   * Returns the color blending of the last configured draw, one entry per render target, or null
+   * when it is a part of the pipeline.
+   */
+  const VkPipelineColorBlendAttachmentState* GetDynamicColorBlend() const {
+    return dynamic_color_blend_ ? current_color_blend_.data() : nullptr;
+  }
   /** Waits until the creation threads have created every queued pipeline. */
   void AwaitPipelineCreation();
   /**
    * Blocks until the real pipeline for a handle that currently has an async placeholder has been
-   * created (or its creation has failed), creating queued pipelines on the calling thread in
-   * priority order in the meantime. Used instead of skipping the draw, so objects don't go missing
-   * and render-to-texture passes don't leave stale data.
+   * created (or its creation has failed), creating it on the calling thread if it is still queued.
+   * Used instead of skipping the draw, so objects don't go missing and render-to-texture passes
+   * don't leave stale data.
    *
    * @param handle Handle from ConfigurePipeline.
    */
@@ -236,13 +246,16 @@ class VulkanPipelineCache {
     /** Owned by VulkanCommandProcessor, which must keep it alive while the cache is active. */
     std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
     std::atomic<bool> is_placeholder{false};
+    /** Made by QueueEarlyTestSibling and not drawn yet. Only for the command processor thread. */
+    bool is_undrawn_sibling = false;
     Pipeline() = default;
     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
         : pipeline_layout(pipeline_layout_provider) {}
     Pipeline(const Pipeline& other)
         : pipeline(other.pipeline.load(std::memory_order_acquire)),
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
-          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)) {}
+          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
+          is_undrawn_sibling(other.is_undrawn_sibling) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
         return *this;
@@ -252,6 +265,7 @@ class VulkanPipelineCache {
                             std::memory_order_release);
       is_placeholder.store(other.is_placeholder.load(std::memory_order_acquire),
                            std::memory_order_release);
+      is_undrawn_sibling = other.is_undrawn_sibling;
       return *this;
     }
   };
@@ -273,6 +287,25 @@ class VulkanPipelineCache {
   struct PipelineCreationArgumentsPriorityComparator {
     bool operator()(const PipelineCreationArguments& a, const PipelineCreationArguments& b) const {
       return a.priority < b.priority;
+    }
+  };
+  class PipelineCreationQueue
+      : public std::priority_queue<PipelineCreationArguments,
+                                   std::vector<PipelineCreationArguments>,
+                                   PipelineCreationArgumentsPriorityComparator> {
+   public:
+    /** Removes the request for a pipeline whatever its priority, nullopt when it has none. */
+    std::optional<PipelineCreationArguments> Take(const Pipeline& pipeline) {
+      const auto it = std::ranges::find_if(c, [&](const PipelineCreationArguments& arguments) {
+        return &arguments.pipeline->second == &pipeline;
+      });
+      if (it == c.end()) {
+        return std::nullopt;
+      }
+      const PipelineCreationArguments arguments = *it;
+      c.erase(it);
+      std::ranges::make_heap(c, comp);
+      return arguments;
     }
   };
 
@@ -351,6 +384,24 @@ class VulkanPipelineCache {
       std::pair<const PipelineDescription, Pipeline>* pipeline,
       PipelineCreationArguments& creation_arguments);
 
+  void GetColorBlendAttachments(const PipelineDescription& description,
+                                VkPipelineColorBlendAttachmentState* attachments_out) const;
+  /** Makes descriptions that differ only in dynamic color blending equal. */
+  void RemoveDynamicColorBlend(PipelineDescription& description) const;
+  /**
+   * Writes the same pipeline with early fragment tests on instead of off or the other way round.
+   * The guest switches between the two when an object starts or stops using the alpha test. False
+   * when there is none or no creation thread would make it.
+   */
+  bool GetEarlyTestSibling(const PipelineDescription& description,
+                           PipelineDescription& sibling_out) const;
+  /**
+   * Creates the early test sibling of a pipeline on the creation threads, so that the driver has
+   * compiled it when the guest needs it. It is stored when the guest draws with it.
+   */
+  void QueueEarlyTestSibling(const PipelineDescription& description);
+  /** Appends the description to the pipeline storage, if it is open. */
+  void StorePipelineDescription(const PipelineDescription& description);
   /**
    * Creates the pipeline. Callable from creation threads once the shaders are translated and the
    * pipeline layout and render pass object (unless dynamic rendering is used) are available.
@@ -404,6 +455,11 @@ class VulkanPipelineCache {
 
   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
+  /** Color blending is set per draw, and pipelines are shared between blending modes. */
+  bool dynamic_color_blend_ = false;
+  std::array<VkPipelineColorBlendAttachmentState, xenos::kMaxColorRenderTargets>
+      current_color_blend_ = {};
+
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
 
   void StorageWriteThread();
@@ -413,9 +469,7 @@ class VulkanPipelineCache {
   std::condition_variable creation_request_cond_;
   /** Notified after a creation thread finishes a pipeline. */
   std::condition_variable creation_finished_cond_;
-  std::priority_queue<PipelineCreationArguments, std::vector<PipelineCreationArguments>,
-                      PipelineCreationArgumentsPriorityComparator>
-      creation_queue_;
+  PipelineCreationQueue creation_queue_;
   size_t creation_threads_busy_ = 0;
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   bool creation_completion_set_event_ = false;

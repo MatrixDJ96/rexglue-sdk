@@ -309,6 +309,14 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
         dfn.vkCmdSetBlendConstants(command_buffer, args.blend_constants);
       } break;
 
+      case Command::kVkSetColorBlend: {
+        auto& args = *reinterpret_cast<const ArgsVkSetColorBlend*>(stream);
+        dfn.vkCmdSetColorBlendEnableEXT(command_buffer, 0, xenos::kMaxColorRenderTargets,
+                                        args.enables);
+        dfn.vkCmdSetColorBlendEquationEXT(command_buffer, 0, xenos::kMaxColorRenderTargets,
+                                          args.equations);
+      } break;
+
       case Command::kVkSetDepthBias: {
         auto& args = *reinterpret_cast<const ArgsVkSetDepthBias*>(stream);
         dfn.vkCmdSetDepthBias(command_buffer, args.depth_bias_constant_factor,
