@@ -52,6 +52,12 @@ class D3D12Settings : public SettingOwner {
   REX_SETTING(std::string, render_target_path, "",
               "Render target implementation path. When empty, the driver chooses by the adapter",
               Allowed("", "rtv", "rov"), kInitOnly);
+  REX_SETTING(bool, rt_pipeline_prewarm, false,
+              "Record the render targets and the internal pipelines (EDRAM ownership transfers, "
+              "render target dumps) that the render target cache creates in the shader storage, "
+              "and create the recorded ones when the game starts instead of on first use, where "
+              "creating them causes a hitch",
+              kInitOnly);
   REX_SETTING(bool, tiled_shared_memory, true, "Use tiled shared memory", kRequiresRestart);
   REX_SETTING(bool, allow_tearing, true, "Allow variable refresh rate and tearing");
   REX_SETTING(bool, debug, false, "Enable Direct3D 12 and DXGI debug layer", kInitOnly);

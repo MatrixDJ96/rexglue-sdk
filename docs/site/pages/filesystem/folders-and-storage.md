@@ -107,6 +107,7 @@ The Xenos graphics drivers store the guest shaders and the pipeline descriptions
 |---|---|
 | Direct3D 12 pipeline descriptions | `shaders/shareable/<TitleID>.<method>.d3d12.xpso` |
 | Vulkan pipeline descriptions | `shaders/shareable/<TitleID>.<method>.vk.xpso` |
+| Direct3D 12 render targets and their pipelines, with `gpu.d3d12.rt_pipeline_prewarm` | `shaders/shareable/<TitleID>.rtp.d3d12.bin` |
 | Guest shaders | `shaders/shareable/<TitleID>.xsh` |
 
 The method is the one that the driver uses to emulate the render targets of the console. Each method keeps its own pipeline file.

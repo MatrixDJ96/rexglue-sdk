@@ -578,6 +578,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   /** Clears the ownership ranges after a barrier committed interlocked writes to all EDRAM. */
   void PixelShaderInterlockFullEDRAMBarrierPlaced();
 
+  RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
+
  private:
   const xenos::RegisterFile& register_file_;
   const XenosSettings& settings_;
@@ -634,7 +636,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
   };
 
-  RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
   /**
    * Gives a missing key the render target of the same size and format that has been unused the
    * longest, if it is unused for kRenderTargetReuseUnusedFrames, unbound and owns no EDRAM.
