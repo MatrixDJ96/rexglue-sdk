@@ -242,6 +242,9 @@ class TitleState : public ITitleExit,
    */
   void EnableGPUReadPointerWriteBack(u32 address, u32 block_size_log2);
 
+  /** Waits for the next frame slot after VdSwap, when the graphics driver limits frames there. */
+  void PaceVdSwap();
+
   /** Returns the APU the XAudio and XMA exports reach, null before Launch. */
   kernel::APU* GetAPU() const { return apu_.get(); }
 

@@ -34,6 +34,19 @@ class XenosSettings : public SettingOwner {
               "Most frames per second the title may finish, 0 for no limit. A value above 0 and "
               "below 1 counts as 1",
               Range{0.0, 1000.0});
+  REX_SETTING(bool, frame_limit_vblank_sync, false,
+              "Pace guest_frame_limit swaps to the display's real vertical blank instead of a "
+              "software clock, so they stay phase-locked to the monitor refresh (no "
+              "periodic doubled or skipped frames from clock drift). Windows only; use "
+              "with guest_frame_limit = the monitor refresh rate (or half of it)");
+  REX_SETTING(i32, frame_limit_vblank_offset_ms, 0,
+              "With frame_limit_vblank_sync: release each swap this many milliseconds "
+              "after the vblank instead of right on it",
+              Range{0, 16});
+  REX_SETTING(bool, frame_limit_at_vdswap, false,
+              "Apply guest_frame_limit (and frame_limit_vblank_sync) on the game thread in "
+              "VdSwap instead of on the GPU command thread, so the game doesn't run "
+              "frames ahead of the emulated GPU: less input latency");
   REX_SETTING(std::string, readback_resolve, "none",
               "Controls CPU readback of render to texture resolve results",
               Allowed("none", "fast", "some", "full"));

@@ -24,7 +24,7 @@
 namespace rex::gpu {
 
 /** The graphics calls of the title runtime and the app. Not part of the public API. */
-REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 1)
+REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 2)
 /**
  * @return Ok, or the error that stops the launch.
  */
@@ -60,6 +60,9 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 1)
 
   /** Writes a GPU register for a guest MMIO write. */
   virtual void WriteRegister(u32 index, u32 value) = 0;
+
+  /** Waits for the next frame slot after the title queued a frame, as VdSwap ends. */
+  virtual void PaceVdSwap() = 0;
 
   /**
    * Notifies the present thread that the window changed size. The driver resizes before the next

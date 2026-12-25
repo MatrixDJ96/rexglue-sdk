@@ -292,6 +292,17 @@ FrameStatus XenosGraphicsDriverBase::WaitForFrame(u32 timeout_ms) {
   return status;
 }
 
+void XenosGraphicsDriverBase::PaceGuestSwap(FrameLimiter& limiter) {
+  limiter.Pace(guest_frame_limit.Get(), frame_limit_vblank_sync.Get(),
+               frame_limit_vblank_offset_ms.Get());
+}
+
+void XenosGraphicsDriverBase::PaceVdSwap() {
+  if (frame_limit_at_vdswap.Get()) {
+    PaceGuestSwap(vdswap_limiter_);
+  }
+}
+
 void XenosGraphicsDriverBase::NotifySwap() {
   {
     std::lock_guard lock(frame_mutex_);

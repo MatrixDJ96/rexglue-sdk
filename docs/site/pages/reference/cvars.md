@@ -198,6 +198,9 @@ How the finished frame is shown in the window.
 | `gpu.xenos.present_allow_overscan_cutoff` | `bool` | `false` |  | Allow the presented image to cut off the overscan area. |
 | `gpu.xenos.present_dither` | `bool` | `false` |  | Dither when presenting to an 8 bit swap chain. |
 | `gpu.xenos.guest_frame_limit` | `f64` | `0.0` |  | Most frames per second that the game may finish. When 0, there is no limit. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. See [Picture and Frame Rate](../devices/graphics.md#picture-and-frame-rate). |
+| `gpu.xenos.frame_limit_vblank_sync` | `bool` | `false` |  | Pace `guest_frame_limit` on the vertical blank of the display instead of a software clock, which drifts against it. For a limit that is the refresh rate of the display, or half of it. Windows only. |
+| `gpu.xenos.frame_limit_vblank_offset_ms` | `i32` | `0` |  | With `frame_limit_vblank_sync`, how long after the vertical blank a frame is let through, in ms. 0 to 16. |
+| `gpu.xenos.frame_limit_at_vdswap` | `bool` | `false` |  | Apply `guest_frame_limit` on the thread of the game in `VdSwap` instead of on the `GPU Commands` thread, so the game does not run frames ahead of the emulated GPU. Lowers the input latency. |
 | `gpu.xenos.swap_post_effect` | `string` | `"none"` | requires restart | Antialiasing filter applied to the final image. `none`, `fxaa` or `fxaa_extreme`. |
 
 #### Readback

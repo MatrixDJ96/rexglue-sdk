@@ -444,6 +444,12 @@ void TitleState::EnableGPUReadPointerWriteBack(u32 address, u32 block_size_log2)
   }
 }
 
+void TitleState::PaceVdSwap() {
+  if (graphics_) {
+    graphics_->PaceVdSwap();
+  }
+}
+
 void TitleState::DetachSystems() {
   if (graphics_attached_) {
     rex::ppc::DetachMMIO(rex::ppc::MMIOBlock::kGPU, this);
