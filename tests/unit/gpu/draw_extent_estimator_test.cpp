@@ -181,6 +181,45 @@ class ExtentDraw {
 
   void SetAutoIndices(u32 count) { SetInitiator(xenos::SourceSelect::kAutoIndex, count); }
 
+  /** Sets up a clear like Direct3D 9 draws, from (0, 0) to right and bottom. */
+  void SetDepthClear(f32 right, f32 bottom) {
+    SetVertexYs({0.0f, 0.0f, bottom});
+    auto* vertices = rex::test::GetTestMemory().TranslatePhysical<f32*>(kVertexBase);
+    vertices[4] = right;
+    SetInitiator(xenos::SourceSelect::kAutoIndex, 3, xenos::PrimitiveType::kRectangleList);
+    xenos::reg::PA_CL_CLIP_CNTL clip{};
+    clip.clip_disable = 1;
+    Set(clip);
+    xenos::reg::RB_SURFACE_INFO surface{};
+    surface.surface_pitch = 1280;
+    Set(surface);
+    xenos::reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
+    window_br.br_x = 8192;
+    window_br.br_y = 8192;
+    Set(window_br);
+    xenos::reg::PA_SC_SCREEN_SCISSOR_BR screen_br{};
+    screen_br.br_x = 8192;
+    screen_br.br_y = 8192;
+    Set(screen_br);
+    xenos::reg::RB_STENCILREFMASK stencil{};
+    stencil.stencilwritemask = 0xFF;
+    Set(stencil);
+    SetDepthFunction(xenos::CompareFunction::kAlways);
+  }
+
+  void SetDepthFunction(xenos::CompareFunction function) {
+    xenos::reg::RB_DEPTHCONTROL depth{};
+    depth.z_enable = 1;
+    depth.z_write_enable = 1;
+    depth.zfunc = function;
+    depth.stencil_enable = 1;
+    depth.stencilfunc = xenos::CompareFunction::kAlways;
+    depth.stencilzpass = xenos::StencilOp::kReplace;
+    Set(depth);
+  }
+
+  bool IsDepthOverwritten(u32 height) { return estimator_.IsDepthOverwritten(shader_, height); }
+
   u32 Estimate() { return estimator_.EstimateVertexMaxY(shader_); }
 
   /** Returns the vertex shader runs of a DMA draw: one vfetch each, after one index buffer read. */
@@ -203,9 +242,10 @@ class ExtentDraw {
     (*registers_)[T::kRegisterIndex] = value.value;
   }
 
-  void SetInitiator(xenos::SourceSelect source, u32 count) {
+  void SetInitiator(xenos::SourceSelect source, u32 count,
+                    xenos::PrimitiveType prim_type = xenos::PrimitiveType::kTriangleList) {
     xenos::reg::VGT_DRAW_INITIATOR initiator{};
-    initiator.prim_type = xenos::PrimitiveType::kTriangleList;
+    initiator.prim_type = prim_type;
     initiator.source_select = source;
     initiator.index_size = xenos::IndexFormat::kInt32;
     initiator.num_indices = count;
@@ -383,4 +423,26 @@ REX_TEST_CASE("CPU vertex shader extent estimate", "[gpu][benchmark]") {
   };
 
   WARN("grid estimate: " << estimate);
+}
+
+REX_TEST_CASE("Only a rectangle that replaces all depth counts as an overwrite", "[gpu]") {
+  ExtentDraw draw(PositionUcode());
+
+  draw.SetDepthClear(1280.0f, 720.0f);
+  CHECK(draw.IsDepthOverwritten(720));
+  // Taller than the rectangle.
+  CHECK_FALSE(draw.IsDepthOverwritten(736));
+
+  draw.SetDepthFunction(rex::xenos::CompareFunction::kLess);
+  CHECK_FALSE(draw.IsDepthOverwritten(720));
+
+  // The pitch is rounded up, so slightly narrower is enough, half is not.
+  draw.SetDepthClear(1210.0f, 720.0f);
+  CHECK(draw.IsDepthOverwritten(720));
+  draw.SetDepthClear(640.0f, 720.0f);
+  CHECK_FALSE(draw.IsDepthOverwritten(720));
+
+  draw.SetDepthClear(1280.0f, 720.0f);
+  draw.SetAutoIndices(3);
+  CHECK_FALSE(draw.IsDepthOverwritten(720));
 }

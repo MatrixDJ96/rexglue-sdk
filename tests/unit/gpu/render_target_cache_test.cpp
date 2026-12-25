@@ -77,6 +77,7 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   ~TestRenderTargetCache() override { ShutdownCommon(); }
 
   using RenderTargetCache::GetLastUpdateAccumulatedRenderTargets;
+  using RenderTargetCache::GetLastUpdateTransfers;
   using RenderTargetCache::GetRenderTargetsHostMemoryUsage;
   using RenderTargetCache::RenderTarget;
 
@@ -128,6 +129,7 @@ struct CacheFixture {
   std::unique_ptr<RegisterFile> regs = std::make_unique<RegisterFile>();
   AnalyzedShader shader{rex::xenos::ShaderType::kVertex, 1, kUcode.data(), kUcode.size()};
   TestRenderTargetCache cache{*regs, settings, memory};
+  rex::xenos::MSAASamples samples = rex::xenos::MSAASamples::k1X;
 
   /**
    * Draws to the color render targets in color_mask with a 1280 pixel pitch, 16 tiles. Clipping
@@ -136,6 +138,7 @@ struct CacheFixture {
   bool Draw(u32 height, u32 color_mask) {
     reg::RB_SURFACE_INFO surface{};
     surface.surface_pitch = 1280;
+    surface.msaa_samples = samples;
     Write(*regs, surface);
     reg::PA_SC_WINDOW_SCISSOR_TL window_tl{};
     window_tl.window_offset_disable = 1;
@@ -355,4 +358,28 @@ REX_TEST_CASE("The render target idle the longest is reused first", "[gpu][rende
       CHECK(cache.created == 3);
     }
   }
+}
+
+REX_TEST_CASE(
+    "Transfers between mismatched layouts are skipped only when set, and never from 4x MSAA",
+    "[gpu][render_target]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  const auto draw = [&](rex::xenos::MSAASamples samples, ColorRenderTargetFormat format) {
+    fixture.samples = samples;
+    REQUIRE(fixture.DrawColor(0, format, 720) != nullptr);
+    return cache.GetLastUpdateTransfers()[1].size();
+  };
+  using rex::xenos::MSAASamples;
+  constexpr auto k8888 = ColorRenderTargetFormat::k_8_8_8_8;
+
+  draw(MSAASamples::k1X, k8888);
+  CHECK(draw(MSAASamples::k2X, k8888) != 0);
+
+  REQUIRE(fixture.settings.skip_layout_mismatch_transfers.Set(true));
+  CHECK(draw(MSAASamples::k1X, k8888) == 0);
+  // The same layout in another format is a picture the title may read.
+  CHECK(draw(MSAASamples::k1X, ColorRenderTargetFormat::k_2_10_10_10) != 0);
+  CHECK(draw(MSAASamples::k4X, k8888) != 0);
+  CHECK(draw(MSAASamples::k1X, k8888) != 0);
 }
