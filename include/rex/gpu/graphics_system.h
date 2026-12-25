@@ -41,7 +41,11 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
       "driver in an app that does not require one, or any for d3d12 on Windows and vulkan "
       "elsewhere",
       kInitOnly);
-  REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
+  REX_SETTING(bool, vsync, true,
+              "Wait for vertical blank when presenting. On Windows, guest swaps also wait for the "
+              "display's real vertical blank (at most one per refresh, or per N refreshes when "
+              "guest_frame_limit is 1/N of the refresh rate); a guest_frame_limit that isn't keeps "
+              "the software clock");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
               Range{0.0, 1000.0});
   REX_SETTING(f64, vblank_rate, 0.0,

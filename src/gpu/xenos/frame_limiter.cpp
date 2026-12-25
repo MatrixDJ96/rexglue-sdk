@@ -20,6 +20,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -194,7 +195,7 @@ class FrameLimiter::VblankClock {
   std::condition_variable cv_;
 };
 
-bool FrameLimiter::PaceToVblank(f64 frames_per_second, i32 offset_ms) {
+bool FrameLimiter::PaceToVblank(f64 frames_per_second, i32 offset_ms, bool exact_only) {
   if (vblank_clock_failed_)
     return false;
   if (!vblank_clock_)
@@ -206,7 +207,11 @@ bool FrameLimiter::PaceToVblank(f64 frames_per_second, i32 offset_ms) {
   }
   if (!vblank_clock_->ok())
     return false;  // Still starting: software clock meanwhile.
-  u64 target = vblank_seen_ + GetVblanksPerSwap(vblank_clock_->refresh_hz(), frames_per_second);
+  const std::optional<u64> per_swap =
+      GetVblanksPerSwap(vblank_clock_->refresh_hz(), frames_per_second, exact_only);
+  if (!per_swap)
+    return false;
+  u64 target = vblank_seen_ + *per_swap;
   u64 count = vblank_clock_->count();
   // Wait until enough vblanks have passed since the last swap; a late frame
   // (they already have) goes through at once. The timeout only guards against
@@ -223,7 +228,7 @@ bool FrameLimiter::PaceToVblank(f64 frames_per_second, i32 offset_ms) {
   return true;
 }
 #else
-bool FrameLimiter::PaceToVblank(f64, i32) {
+bool FrameLimiter::PaceToVblank(f64, i32, bool) {
   return false;
 }
 #endif
@@ -232,18 +237,21 @@ FrameLimiter::FrameLimiter() = default;
 
 FrameLimiter::~FrameLimiter() = default;
 
-void FrameLimiter::Pace(f64 frames_per_second, bool vblank_sync, i32 vblank_offset_ms) {
-  if (vblank_sync && frames_per_second > 0.0 &&
-      PaceToVblank(std::max(frames_per_second, 1.0), vblank_offset_ms)) {
+void FrameLimiter::Pace(f64 frames_per_second, bool vblank_sync, i32 vblank_offset_ms, bool vsync) {
+  // At least 1 frame per second, so that a shutdown never waits longer than that.
+  const f64 limit = frames_per_second > 0.0 ? std::max(frames_per_second, 1.0) : 0.0;
+  const bool limit_on_vblank = vblank_sync && limit > 0.0;
+  if ((limit_on_vblank && PaceToVblank(limit, vblank_offset_ms, false)) ||
+      (vsync && !limit_on_vblank && PaceToVblank(limit, vblank_offset_ms, true))) {
     next_frame_ = Clock::now();
     return;
   }
   const auto now = Clock::now();
-  if (frames_per_second <= 0.0) {
+  if (limit <= 0.0) {
     next_frame_ = now;
     return;
   }
-  next_frame_ = GetNextFrameTime(next_frame_, std::max(frames_per_second, 1.0), now);
+  next_frame_ = GetNextFrameTime(next_frame_, limit, now);
   if (next_frame_ > now) {
     rex::platform::SleepFor(next_frame_ - now);
   }

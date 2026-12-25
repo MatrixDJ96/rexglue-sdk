@@ -42,13 +42,22 @@ class FrameLimiter {
    *        rate). Falls back to the software clock when no output can be waited on, and always on
    *        non-Windows platforms.
    * @param vblank_offset_ms Release the swap this long after the vblank.
+   * @param vsync Also pace on the vblank (at most one swap per refresh when frames_per_second is
+   *        0), but only where the vblank can honour the limit exactly (the refresh rate or 1/N of
+   *        it); otherwise the software clock keeps applying frames_per_second as before.
    */
-  void Pace(f64 frames_per_second, bool vblank_sync = false, i32 vblank_offset_ms = 0);
+  void Pace(f64 frames_per_second, bool vblank_sync = false, i32 vblank_offset_ms = 0,
+            bool vsync = false);
 
  private:
   using Clock = std::chrono::steady_clock;
-  /** Returns false if vblank sync isn't available (the caller then falls back). */
-  bool PaceToVblank(f64 frames_per_second, i32 offset_ms);
+  /**
+   * Returns false if vblank sync isn't available (the caller then falls back).
+   *
+   * @param exact_only Also return false, without waiting, when frames_per_second isn't the refresh
+   *        rate or 1/N of it. 0 frames_per_second means one swap per refresh.
+   */
+  bool PaceToVblank(f64 frames_per_second, i32 offset_ms, bool exact_only);
 #if REX_PLATFORM_WIN32
   class VblankClock;
   std::unique_ptr<VblankClock> vblank_clock_;
