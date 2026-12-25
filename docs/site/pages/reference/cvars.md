@@ -234,6 +234,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
+| `gpu.xenos.pixel_shader_constant_overrides` | `string` | `""` |  | Changes to float constants of chosen pixel shaders, for finer effects without another shader. Entries are separated by `;`. Each is the ucode hash of a shader in hex, `:` and operations separated by `,`, such as `0123456789ABCDEF:c47.z*rsx,c47.w*rsy,c77.x=0.5`. `*` multiplies and `=` sets the named components. The factor is a number, or `rsx` or `rsy` for the draw resolution scale of an axis. The guest registers do not change. |
 | `gpu.xenos.query_occlusion_fake_sample_count` | `i32` | `1000` |  | The sample count that the game receives for an occlusion query that the host does not run, such as while `gpu.xenos.occlusion_query_enable` is off. 1 to 100000. |
 | `gpu.xenos.allow_invalid_fetch_constants` | `bool` | `false` |  | Use a texture fetch constant of the invalid type. When off, the fetch is skipped with a warning. |
 | `gpu.xenos.mrt_edram_used_range_clamp_to_min` | `bool` | `true` |  | Clamp the used EDRAM range of multiple render targets to the minimum. |

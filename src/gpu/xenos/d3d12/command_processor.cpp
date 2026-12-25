@@ -1528,6 +1528,18 @@ bool D3D12CommandProcessor::SetupContext() {
 
   std::memset(&system_constants_, 0, sizeof(system_constants_));
 
+  pixel_constant_overrides_watch_ =
+      graphics_system_->pixel_shader_constant_overrides.Bind([this](const std::string& text) {
+        CallInThread([this, overrides = ShaderConstantOverrides(text)]() mutable {
+          if (const u32 malformed = overrides.GetMalformedCount()) {
+            REXGPU_WARN("gpu.xenos.pixel_shader_constant_overrides: {} malformed entr{} ignored",
+                        malformed, malformed == 1 ? "y" : "ies");
+          }
+          pixel_constant_overrides_ = std::move(overrides);
+          current_pixel_constant_override_ = nullptr;
+          cbuffer_binding_float_pixel_.up_to_date = false;
+        });
+      });
   return true;
 }
 
@@ -3944,6 +3956,15 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
   } else {
     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
   }
+  // Per-shader float constant overrides (pixel_shader_constant_overrides): rebuild the pixel float
+  // constants when a draw switches between a shader with overrides and any other shader.
+  const ShaderConstantOverrides::Entry* pixel_constant_override =
+      pixel_shader != nullptr ? pixel_constant_overrides_.Find(pixel_shader->GetUcodeDataHash())
+                              : nullptr;
+  if (current_pixel_constant_override_ != pixel_constant_override) {
+    current_pixel_constant_override_ = pixel_constant_override;
+    cbuffer_binding_float_pixel_.up_to_date = false;
+  }
 
   if (!cbuffer_binding_system_.up_to_date) {
     u8* system_constants = constant_buffer_pool_->Request(
@@ -3990,6 +4011,7 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
       return false;
     }
     if (pixel_shader != nullptr) {
+      f32* const packed_constants = reinterpret_cast<f32*>(float_constants);
       const Shader::ConstantRegisterMap& float_constant_map_pixel =
           pixel_shader->GetConstantRegisterMap();
       for (u32 i = 0; i < 4; ++i) {
@@ -4003,6 +4025,12 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
                       4 * sizeof(f32));
           float_constants += 4 * sizeof(f32);
         }
+      }
+      if (pixel_constant_override != nullptr) {
+        ShaderConstantOverrides::ApplyToPacked(
+            *pixel_constant_override, packed_constants, current_float_constant_map_pixel_,
+            static_cast<f32>(texture_cache_->GetDrawResolutionScaleX()),
+            static_cast<f32>(texture_cache_->GetDrawResolutionScaleY()));
       }
     }
     cbuffer_binding_float_pixel_.up_to_date = true;

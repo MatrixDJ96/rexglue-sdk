@@ -1766,6 +1766,20 @@ bool VulkanCommandProcessor::SetupContext() {
     REXGPU_INFO("Vulkan submission worker started");
   }
 
+  pixel_constant_overrides_watch_ =
+      graphics_system_->pixel_shader_constant_overrides.Bind([this](const std::string& text) {
+        CallInThread([this, overrides = ShaderConstantOverrides(text)]() mutable {
+          if (const u32 malformed = overrides.GetMalformedCount()) {
+            REXGPU_WARN("gpu.xenos.pixel_shader_constant_overrides: {} malformed entr{} ignored",
+                        malformed, malformed == 1 ? "y" : "ies");
+          }
+          pixel_constant_overrides_ = std::move(overrides);
+          current_pixel_constant_override_ = nullptr;
+          current_constant_buffers_up_to_date_ &=
+              ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
+        });
+      });
+
   return true;
 }
 
@@ -6447,6 +6461,16 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
   } else {
     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
   }
+  // Per-shader float constant overrides (pixel_shader_constant_overrides): rebuild the pixel float
+  // constants when a draw switches between a shader with overrides and any other shader.
+  const ShaderConstantOverrides::Entry* pixel_constant_override =
+      pixel_shader != nullptr ? pixel_constant_overrides_.Find(pixel_shader->GetUcodeDataHash())
+                              : nullptr;
+  if (current_pixel_constant_override_ != pixel_constant_override) {
+    current_pixel_constant_override_ = pixel_constant_override;
+    current_constant_buffers_up_to_date_ &=
+        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
+  }
 
   constexpr u32 kAllConstantBuffersMask =
       (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferCount) - 1;
@@ -6529,6 +6553,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
       }
       set_constant_buffer(SPIRVShaderTranslator::kConstantBufferFloatPixel, buffer,
                           static_cast<VkDeviceSize>(float_constants_size), offset);
+      f32* const packed_constants = reinterpret_cast<f32*>(mapping);
       for (u32 i = 0; i < 4; ++i) {
         u64 float_constant_map_entry = current_float_constant_map_pixel_[i];
         u32 float_constant_index;
@@ -6540,6 +6565,12 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                       sizeof(f32) * 4);
           mapping += sizeof(f32) * 4;
         }
+      }
+      if (pixel_constant_override != nullptr) {
+        ShaderConstantOverrides::ApplyToPacked(
+            *pixel_constant_override, packed_constants, current_float_constant_map_pixel_,
+            static_cast<f32>(texture_cache_->GetDrawResolutionScaleX()),
+            static_cast<f32>(texture_cache_->GetDrawResolutionScaleY()));
       }
       current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                               << SPIRVShaderTranslator::kConstantBufferFloatPixel;

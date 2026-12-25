@@ -39,6 +39,12 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(i32, query_occlusion_fake_sample_count, 1000,
               "Fake sample count for occlusion queries", Range{1, 100000});
   REX_SETTING(bool, allow_invalid_fetch_constants, false, "Allow invalid fetch constants");
+  REX_SETTING(std::string, pixel_shader_constant_overrides, "",
+              "Per-shader float constant overrides, applied when the pixel shader's constant "
+              "buffer is built (the guest registers and the translated shader are unchanged). "
+              "Format: HASH:c47.z*rsx,c77.x*0.5;HASH2:c3.w=1 - HASH = guest pixel shader ucode "
+              "hash (hex), '*' multiplies, '=' sets, factor is a number or rsx/rsy (draw "
+              "resolution scale)");
   REX_SETTING(std::string, dump_shaders, "", "Path to dump shaders to");
   REX_SETTING(std::string, swap_post_effect, "none", "Swap post effect",
               Allowed("none", "fxaa", "fxaa_extreme"), kRequiresRestart);

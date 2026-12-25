@@ -33,6 +33,7 @@
 #include "gpu/xenos/d3d12/texture_cache.h"
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/shader_constant_overrides.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/format.h>
@@ -673,6 +674,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   ConstantBufferBinding cbuffer_binding_system_;
   ConstantBufferBinding cbuffer_binding_float_vertex_;
   ConstantBufferBinding cbuffer_binding_float_pixel_;
+  /** gpu.xenos.pixel_shader_constant_overrides, parsed. */
+  ShaderConstantOverrides pixel_constant_overrides_;
+  /** The overrides in the current pixel float constant buffer, null for none. */
+  const ShaderConstantOverrides::Entry* current_pixel_constant_override_ = nullptr;
+  ScopeGuard pixel_constant_overrides_watch_;
   ConstantBufferBinding cbuffer_binding_bool_loop_;
   ConstantBufferBinding cbuffer_binding_fetch_;
   ConstantBufferBinding cbuffer_binding_descriptor_indices_vertex_;
