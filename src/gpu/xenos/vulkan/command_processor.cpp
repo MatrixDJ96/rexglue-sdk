@@ -4552,6 +4552,10 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
       resolve_downscale_buffer_ = new_buffer;
       resolve_downscale_buffer_memory_ = new_memory;
       resolve_downscale_buffer_size_ = downscale_buffer_size;
+      // The wait for the old buffer closed the submission.
+      if (!BeginSubmission(true)) {
+        return true;
+      }
     }
     if (resolve_downscale_buffer_ == VK_NULL_HANDLE) {
       return true;
