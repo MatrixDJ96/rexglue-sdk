@@ -1910,7 +1910,7 @@ void D3D12CommandProcessor::OnGammaRampPWLValueWritten() {
   gamma_ramp_pwl_up_to_date_ = false;
 }
 
-void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
+void D3D12CommandProcessor::IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width,
                                       u32 frontbuffer_height) {
   REX_PROFILE_SCOPE("gpu");
   vertex_buffers_in_sync_[0] = 0;
@@ -1942,6 +1942,17 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
         "IssueSwap: RequestSwapTexture failed, fetch0: {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
         fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
     return;
+  }
+  // HDR output: present from the float16 copy of the frontbuffer resolve when
+  // the guest frontbuffer was last written from the promoted render target.
+  if (GetXenosSettings().hdr_output.Get()) {
+    render_target_cache_->SetHdrFrontbufferAddress(frontbuffer_ptr);
+    D3D12_SHADER_RESOURCE_VIEW_DESC hdr_srv_desc;
+    if (ID3D12Resource* hdr_frontbuffer =
+            render_target_cache_->GetHdrFrontbuffer(frontbuffer_ptr, hdr_srv_desc)) {
+      swap_texture_resource = hdr_frontbuffer;
+      swap_texture_srv_desc = hdr_srv_desc;
+    }
   }
   D3D12_RESOURCE_DESC swap_texture_desc = swap_texture_resource->GetDesc();
   // Swap textures may be allocation padded, so use the swap packet region scaled to the source.

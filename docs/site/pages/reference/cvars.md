@@ -272,6 +272,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.depth_transfer_not_equal_test` | `bool` | `true` |  | Use the not equal test for depth transfer. |
 | `gpu.xenos.gamma_render_target_as_unorm16` | `bool` | `true` |  | Use R16G16B16A16_UNORM for gamma render targets. |
 | `gpu.xenos.snorm16_render_target_full_range` | `bool` | `true` |  | Use the full range for SNORM16 render targets. |
+| `gpu.xenos.hdr_output` | `bool` | `false` | init only | Keep the render target that the game resolves into the frontbuffer in float16, and present from that copy, so values above 1 that a replaced final pass writes reach the presenter. Only for the `rtv` path of Direct3D 12. |
 | `gpu.xenos.direct_host_resolve` | `bool` | `true` |  | Resolve from host render targets to shared memory when possible. |
 | `gpu.xenos.resolve_direct_to_texture` | `i32` | `0` | requires restart | Copy resolves of 8888 and 2:10:10:10 render targets straight to the host textures made of their destination, instead of loading those from memory. When 0, off. When 1, for single sampled render targets. When 2, also for averaged 8888 ones. Not used with resolution scaling. 0 to 2. |
 | `gpu.xenos.resolve_direct_mip_chains` | `bool` | `false` |  | With `resolve_direct_to_texture`, also copy to single levels of textures with mips. |

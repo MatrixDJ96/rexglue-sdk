@@ -206,6 +206,12 @@ class XenosSettings : public SettingOwner {
               "Use R16G16B16A16_UNORM for gamma render targets (more accurate than sRGB)");
   REX_SETTING(bool, snorm16_render_target_full_range, true,
               "Use full range for SNORM16 render targets");
+  REX_SETTING(bool, hdr_output, false,
+              "HDR output path: keep the render target that the guest resolves into the "
+              "frontbuffer in float16 on the host, and present from that copy, so values "
+              "above 1 written by a replaced final pass (an HDR shader mod or a host HDR "
+              "pass) reach the presenter. Host render targets path only; D3D12 only",
+              kInitOnly);
   REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(i32, resolve_direct_to_texture, 0,

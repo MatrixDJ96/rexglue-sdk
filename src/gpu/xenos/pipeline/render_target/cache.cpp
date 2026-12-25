@@ -21,6 +21,7 @@
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/hdr_output.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -413,7 +414,9 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
         color_resource_format = is_64bpp ? xenos::ColorRenderTargetFormat::k_16_16_16_16
                                          : xenos::ColorRenderTargetFormat::k_8_8_8_8;
       } else {
-        color_resource_format = GetColorResourceFormat(xenos::GetStorageColorFormat(color_format));
+        color_resource_format = GetHdrOutputResourceFormat(
+            color_info.color_base, pitch_tiles_at_32bpp, msaa_samples,
+            GetColorResourceFormat(xenos::GetStorageColorFormat(color_format)));
       }
       resource_formats[rt_bit_index] = static_cast<u32>(color_resource_format);
     }
@@ -658,6 +661,92 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   }
 
   return true;
+}
+
+xenos::ColorRenderTargetFormat RenderTargetCache::GetHdrOutputResourceFormat(
+    u32 base_tiles, u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples,
+    xenos::ColorRenderTargetFormat resource_format) const {
+  if (GetXenosSettings().hdr_output.Get() && hdr_output_target_.valid &&
+      hdr_output_target_.base_tiles == base_tiles &&
+      hdr_output_target_.pitch_tiles_at_32bpp == pitch_tiles_at_32bpp &&
+      hdr_output_target_.msaa_samples == msaa_samples &&
+      hdr_output_target_.storage_format == resource_format) {
+    return xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
+  }
+  return resource_format;
+}
+
+RenderTargetCache::HdrOutputResolve RenderTargetCache::PrepareHdrOutputResolve(
+    draw_state::ResolveRequest& resolve_info,
+    std::vector<ResolveCopyDumpRectangle>& rectangles_out) {
+  HdrOutputResolve result;
+  if (!GetXenosSettings().hdr_output.Get() || GetPath() != Path::kHostRenderTargets ||
+      !resolve_info.copy_dest_extent_length || resolve_info.IsCopyingDepth()) {
+    return result;
+  }
+  const draw_state::ResolveEDRAMLayout& color_edram_info = resolve_info.color_edram_info;
+  // Gamma render targets are not promoted, so the storage format is the
+  // resource format for every format accepted below.
+  xenos::ColorRenderTargetFormat source_format = xenos::GetStorageColorFormat(
+      static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format));
+  result.to_frontbuffer =
+      hdr_frontbuffer_address_ && resolve_info.copy_dest_base == hdr_frontbuffer_address_;
+  bool eligible = !color_edram_info.format_is_64bpp &&
+                  color_edram_info.msaa_samples == xenos::MSAASamples::k1X &&
+                  (source_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+                   source_format == xenos::ColorRenderTargetFormat::k_8_8_8_8);
+  if (!eligible) {
+    return result;
+  }
+  if (result.to_frontbuffer &&
+      (!hdr_output_target_.valid ||
+       hdr_output_target_.base_tiles != resolve_info.color_original_base ||
+       hdr_output_target_.pitch_tiles_at_32bpp != color_edram_info.pitch_tiles ||
+       hdr_output_target_.storage_format != source_format)) {
+    hdr_output_target_.valid = true;
+    hdr_output_target_.base_tiles = resolve_info.color_original_base;
+    hdr_output_target_.pitch_tiles_at_32bpp = color_edram_info.pitch_tiles;
+    hdr_output_target_.msaa_samples = xenos::MSAASamples::k1X;
+    hdr_output_target_.storage_format = source_format;
+    REXGPU_INFO(
+        "HDR output: frontbuffer {:08X} is resolved from the color render target at EDRAM "
+        "tile {}, pitch {} tiles, format {}; storing it as float16",
+        hdr_frontbuffer_address_, hdr_output_target_.base_tiles,
+        hdr_output_target_.pitch_tiles_at_32bpp, static_cast<u32>(source_format));
+  }
+  if (!hdr_output_target_.valid || hdr_output_target_.storage_format != source_format) {
+    return result;
+  }
+  u32 dump_base, dump_row_length_used, dump_rows, dump_pitch;
+  resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+  GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,
+                                 rectangles_out);
+  if (rectangles_out.empty()) {
+    return result;
+  }
+  for (const ResolveCopyDumpRectangle& rectangle : rectangles_out) {
+    RenderTargetKey key = rectangle.render_target->GetKey();
+    if (key.is_depth || key.base_tiles != hdr_output_target_.base_tiles ||
+        key.pitch_tiles_at_32bpp != hdr_output_target_.pitch_tiles_at_32bpp ||
+        key.msaa_samples != xenos::MSAASamples::k1X ||
+        key.GetColorFormat() != xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT) {
+      return result;
+    }
+  }
+  result.from_hdr_target = true;
+  resolve_info.color_edram_info.format =
+      static_cast<u32>(xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT);
+  if (resolve_info.IsClearingColor() && resolve_info.rb_color_clear) {
+    // The guest's clear color is packed for its own format.
+    resolve_info.rb_color_clear = RepackColorClearAsFloat7e3(
+        resolve_info.rb_color_clear, source_format == xenos::ColorRenderTargetFormat::k_8_8_8_8);
+  }
+  if (!result.to_frontbuffer && !hdr_other_resolve_logged_) {
+    hdr_other_resolve_logged_ = true;
+    REXGPU_INFO("HDR output: resolving the float16 render target to {:08X} as 7e3",
+                resolve_info.copy_dest_base);
+  }
+  return result;
 }
 
 u32 RenderTargetCache::GetLastUpdateBoundRenderTargets(u32* depth_and_color_formats_out) const {

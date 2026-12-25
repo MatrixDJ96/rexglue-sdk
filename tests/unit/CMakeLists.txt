@@ -41,6 +41,7 @@ add_executable(
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
   gpu/readback_addresses_test.cpp
+  gpu/hdr_output_test.cpp
   gpu/shader_constant_overrides_test.cpp
   gpu/vulkan_blend_factor_test.cpp
   gpu/draw_range_gather_test.cpp
