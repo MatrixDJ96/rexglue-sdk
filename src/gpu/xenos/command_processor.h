@@ -161,7 +161,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   static constexpr u32 kReadbackBufferSizeIncrement = 16 * 1024 * 1024;
   static constexpr size_t kMaxReadbackBuffers = 256;
   static constexpr u64 kReadbackBufferEvictionAgeFrames = 60;
-  static constexpr u32 kMaxOcclusionQueries = 8192;
   /**
    * Memexport readback slots are cheap to keep (most memexport readbacks are a
    * few hundred bytes) and expensive to lose: the first readback through a new
@@ -192,14 +191,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
     return (static_cast<u64>(first_base_address_dwords) << 32) | static_cast<u64>(total_size);
   }
 
-  /**
-   * Takes the next host occlusion query index, wrapping at kMaxOcclusionQueries.
-   *
-   * @param host_index_out Receives the index.
-   * @return Always true.
-   */
-  bool AcquireOcclusionQueryIndex(u32& host_index_out);
-
   /** Marks every vertex fetch constant as needing a new upload. */
   void InvalidateAllVertexBufferResidency();
 
@@ -213,7 +204,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   void InvalidateVertexBufferResidencyRange(u32 first_vfetch, u32 last_vfetch);
 
-  u32 occlusion_query_cursor_ = 0;
   u64 vertex_buffers_in_sync_[2] = {};
 
   struct IndexBuffer {
@@ -404,6 +394,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   virtual bool IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                          IndexBuffer* index_buffer_info, bool major_mode_explicit) = 0;
   virtual bool IssueCopy() = 0;
+  /** Called for a draw of the title that the driver could not run. */
+  virtual void OnDrawSkipped() {}
 
   SwapPostEffect GetActualSwapPostEffect() const { return swap_post_effect_actual_; }
 
