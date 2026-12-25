@@ -30,6 +30,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(i32, present_safe_area_y, 90, "Vertical title safe area percent", Range{50, 100});
   REX_SETTING(bool, present_dither, false, "Dither when presenting to an 8 bit swap chain");
   REX_SETTING(bool, present_allow_overscan_cutoff, false, "Allow cutting off overscan");
+  REX_SETTING(f64, guest_frame_limit, 0.0,
+              "Most frames per second the title may finish, 0 for no limit. A value above 0 and "
+              "below 1 counts as 1",
+              Range{0.0, 1000.0});
   REX_SETTING(std::string, readback_resolve, "none",
               "Controls CPU readback of render to texture resolve results",
               Allowed("none", "fast", "some", "full"));
