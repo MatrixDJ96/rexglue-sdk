@@ -76,6 +76,9 @@ void HandleSetThreadName(GuestPtrT<X_EXCEPTION_RECORD> record) {
   if (thread) {
     REXKRNL_DEBUG("SetThreadName({}, {})", thread->GetThreadID(), name);
     thread->SetName(name);
+    if (LoadBoost* boost = kernel::GetCurrentState().GetLoadBoost()) {
+      boost->NoteThreadName(name, thread->GetThreadID());
+    }
   }
 }
 

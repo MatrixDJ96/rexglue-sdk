@@ -8,6 +8,7 @@ These are the threads of a running ReXGlue program, by the name that a debugger 
 | `Main XThread` | Runs the game from the start address of the entrypoint. | Starts in `TitleRuntime::Launch` and stops when the game unloads. |
 | `XThread` and a hex ID, such as `XThread000A` | Runs a thread that the game creates. A thread that the game names shows its own name. | Starts in `ExCreateThread` and stops when the thread exits or the game unloads. |
 | `Title Monitor` | Reports a normal exit when the main thread returns. | Starts in `TitleRuntime::Launch` and stops in `TitleRuntime::Unload`. |
+| `Load Boost` | Watches reads, sleeps and swaps and sets the speed of the guest clock. Runs only with `runtime.faster_loading`. | Starts in `TitleRuntime::Launch` and stops when the game unloads. |
 | `Kernel Dispatch` | Runs deferred overlapped completions and queued DPCs. | Starts when `TitleRuntime::Load` loads the executable and stops when the game unloads. |
 | `GPU Commands` | Runs the command processor, which reads the commands the game writes for the GPU. | Starts when `TitleRuntime::Launch` attaches the game to a Xenos graphics driver and stops when the game detaches. |
 | `GPU Submit` | Replays the recorded commands into Vulkan and submits them. Runs only with `gpu.vulkan.async_submit`. | The same as `GPU Commands`. |

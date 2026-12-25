@@ -351,7 +351,14 @@ u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 in
     return X_STATUS_USER_APC;
   }
 
-  X_STATUS result = thread->Delay(processor_mode, alertable, *interval_ptr);
+  X_STATUS result = X_STATUS_SUCCESS;
+  if (LoadBoost* boost = kernel::GetCurrentState().GetLoadBoost()) {
+    const auto start = std::chrono::steady_clock::now();
+    result = thread->Delay(processor_mode, alertable, *interval_ptr);
+    boost->AddSleep(thread->GetThreadID(), std::chrono::steady_clock::now() - start);
+  } else {
+    result = thread->Delay(processor_mode, alertable, *interval_ptr);
+  }
 
   if (alertable && result == X_STATUS_USER_APC) {
     thread->DeliverAPCs();

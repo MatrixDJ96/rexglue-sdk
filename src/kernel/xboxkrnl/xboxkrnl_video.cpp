@@ -378,6 +378,10 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]] 
                   [[maybe_unused]] MappedVoid unk3, [[maybe_unused]] MappedVoid unk4,
                   MappedU32 frontbuffer_ptr, MappedU32 texture_format_ptr,
                   MappedU32 color_space_ptr, MappedU32 width, MappedU32 height) {
+  if (LoadBoost* boost = kernel::GetCurrentState().GetLoadBoost()) {
+    boost->NoteSwap();
+  }
+
   assert(buffer_ptr);
   assert(fetch_ptr);
   assert(frontbuffer_ptr);

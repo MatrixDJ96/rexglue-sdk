@@ -232,6 +232,7 @@ add_executable(
   ppc/vector_tables_test.cpp
   ppc/vector_unaligned_write_test.cpp
   kernel/timeout_test.cpp
+  kernel/load_boost_test.cpp
   kernel/guest_path_test.cpp
   kernel/map_parser_test.cpp
   kernel/guest_allocator_test.cpp

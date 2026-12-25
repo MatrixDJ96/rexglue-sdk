@@ -34,14 +34,16 @@ void Disarm(TimerObject& timer) {
   timer.expiry.reset();
 }
 
+/** The period in host time. It stays above 0, which would make the timer fire only once. */
+u32 ScalePeriod(u32 period_ms) {
+  return period_ms ? std::max(Clock::ScaleGuestDurationMillis(period_ms), u32{1}) : 0;
+}
+
 bool QueueExpiry(TimerObject& timer, TitleRuntime& runtime, i64 due_time, u32 scaled_period,
                  std::function<void(void*)> callback) {
   using QueueClock = rex::platform::TimerQueueWaitItem::clock;
-  const rex::HundredNanoseconds wait =
-      std::max(rex::HundredNanoseconds::zero(),
-               due_time < 0 ? rex::HundredNanoseconds(-due_time)
-                            : rex::XSystemClock::FromFileTime(due_time) - rex::XSystemClock::now());
-  const auto due = QueueClock::now() + std::chrono::duration_cast<QueueClock::duration>(wait);
+  const auto due = QueueClock::now() +
+                   std::chrono::duration_cast<QueueClock::duration>(DelayFromTicks(due_time));
   timer.expiry = scaled_period
                      ? rex::platform::QueueTimerRecurring(std::move(callback), nullptr, due,
                                                           std::chrono::milliseconds(scaled_period))
@@ -87,7 +89,7 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
   if (!host_timer->Reset()) {
     return X_STATUS_UNSUCCESSFUL;
   }
-  const u32 scaled_period = Clock::ScaleGuestDurationMillis(period_ms);
+  const u32 scaled_period = ScalePeriod(period_ms);
   auto callback = [runtime = &runtime, host = host_timer, thread_id = callback_thread_id, routine,
                    routine_arg](void*) {
     host->SetOnceAfter(rex::HundredNanoseconds(0));
@@ -123,7 +125,7 @@ X_STATUS TimerObject::SetDPC(TitleRuntime& runtime, u32 ktimer, i64 due_time, u3
   if (!host_timer->Reset()) {
     return X_STATUS_UNSUCCESSFUL;
   }
-  const u32 scaled_period = Clock::ScaleGuestDurationMillis(period_ms);
+  const u32 scaled_period = ScalePeriod(period_ms);
   auto callback = [runtime = &runtime, host = host_timer, ktimer, dpc,
                    periodic = scaled_period != 0](void*) {
     auto* object = StateOf(*runtime).GetAddressSpace()->TranslateVirtual<X_KTIMER*>(ktimer);

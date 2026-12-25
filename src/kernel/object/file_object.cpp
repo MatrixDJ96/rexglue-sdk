@@ -92,6 +92,9 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
               byte_offset);
           if (read) {
             bytes_read = *read;
+            if (LoadBoost* boost = StateOf(runtime).GetLoadBoost()) {
+              boost->AddRead(bytes_read);
+            }
           } else {
             result = ToXStatus(read.error());
           }

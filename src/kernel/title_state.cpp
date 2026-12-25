@@ -481,6 +481,7 @@ void TitleState::Shutdown() {
     return;
   }
   StopThreads();
+  load_boost_.reset();
   const std::vector<ITitleEvents*> title_events = std::move(title_events_);
   title_events_.clear();
   const TitleUnloadReason reason = unload_reason_;
@@ -882,6 +883,10 @@ Result<void> TitleState::Launch() {
   if (!main_thread) {
     Unload(TitleUnloadReason::kLaunchFailed);
     return Err(ErrorCategory::kRuntime, "the title's main thread could not be created");
+  }
+  if (const RuntimeSettings& settings = GetRuntimeSettings(); settings.faster_loading.Get()) {
+    load_boost_ = std::make_unique<LoadBoost>(settings.idle_boost.Get(), settings.stall_boost.Get(),
+                                              settings.idle_boost_thread.Get());
   }
   ReportTitleLaunched();
   running_ = true;

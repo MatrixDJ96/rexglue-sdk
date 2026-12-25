@@ -107,14 +107,14 @@ class REX_API Clock {
   static void SetGuestSystemTime(u64 system_time);
 
   /**
-   * Scales a guest duration in milliseconds by the time scalar.
+   * Converts a guest duration in milliseconds to host time, which divides it by the time scalar.
    *
    * @return The scaled duration, clamped to the u32 range.
    */
   static u32 ScaleGuestDurationMillis(u32 guest_ms);
 
   /**
-   * Scales a guest FILETIME duration by the time scalar. A positive value is an absolute time,
+   * Divides a guest FILETIME duration by the time scalar. A positive value is an absolute time,
    * scaled by its offset from the current guest system time. A negative value is a relative
    * duration.
    *
@@ -124,7 +124,7 @@ class REX_API Clock {
   static i64 ScaleGuestDurationFileTime(i64 guest_file_time);
 
   /**
-   * Scales a guest timeval duration in place by the time scalar.
+   * Divides a guest timeval duration in place by the time scalar.
    *
    * @param tv_sec The seconds field, read and written.
    * @param tv_usec The microseconds field, read and written.
@@ -260,7 +260,7 @@ auto clock_cast(const std::chrono::time_point<SourceClock, Duration>& t) {
 
 /**
  * Converts XSystemClock time to WinSystemClock time. The offset from the current guest time is
- * multiplied by the Clock time scalar unless clock.no_scaling is set.
+ * divided by the Clock time scalar unless clock.no_scaling is set.
  */
 template <>
 struct clock_time_conversion<::rex::WinSystemClock, ::rex::XSystemClock> {
@@ -279,7 +279,7 @@ struct clock_time_conversion<::rex::WinSystemClock, ::rex::XSystemClock> {
 
     auto delta = (t - x_now);
     if (!rex::Clock::IsNoScaling()) {
-      delta = std::chrono::floor<WClock::duration>(delta * rex::Clock::GetGuestTimeScalar());
+      delta = std::chrono::floor<WClock::duration>(delta / rex::Clock::GetGuestTimeScalar());
     }
     return w_now + delta;
   }
@@ -287,7 +287,7 @@ struct clock_time_conversion<::rex::WinSystemClock, ::rex::XSystemClock> {
 
 /**
  * Converts WinSystemClock time to XSystemClock time. The offset from the current host time is
- * divided by the Clock time scalar unless clock.no_scaling is set.
+ * multiplied by the Clock time scalar unless clock.no_scaling is set.
  */
 template <>
 struct clock_time_conversion<::rex::XSystemClock, ::rex::WinSystemClock> {
@@ -306,7 +306,7 @@ struct clock_time_conversion<::rex::XSystemClock, ::rex::WinSystemClock> {
 
     rex::HundredNanoseconds delta = (t - w_now);
     if (!rex::Clock::IsNoScaling()) {
-      delta = std::chrono::floor<WClock::duration>(delta / rex::Clock::GetGuestTimeScalar());
+      delta = std::chrono::floor<WClock::duration>(delta * rex::Clock::GetGuestTimeScalar());
     }
     return x_now + delta;
   }

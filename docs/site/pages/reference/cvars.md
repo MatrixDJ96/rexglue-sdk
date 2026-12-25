@@ -385,6 +385,10 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `runtime.ignore_thread_affinities` | `bool` | `true` |  | Ignore the affinities that guest threads set. |
 | `runtime.ffmpeg_verbose` | `bool` | `false` |  | Log FFmpeg messages during XMA decoding. |
 | `runtime.terminate_timeout_ms` | `u32` | `2000` |  | How long `Unload` waits for guest threads, in ms. 0 to 60000. |
+| `runtime.faster_loading` | `bool` | `false` | locked in game | Run the guest clock faster for short moments of a load in which the game only waits on guest time, so its timed waits end sooner. A load starts when the game reads 20 MiB in one second and ends after 5 seconds without reads. Game time jumps ahead by up to the time gained times the speed. No effect with `clock.no_scaling`. |
+| `runtime.idle_boost` | `f64` | `16.0` | locked in game | Guest clock speed with `faster_loading` in the first 30 seconds of a load, while the thread of `idle_boost_thread` mostly sleeps and little is read. 1 turns it off. 1 to 16. |
+| `runtime.stall_boost` | `f64` | `8.0` | locked in game | Guest clock speed with `faster_loading` while a load swaps no frame for 250 ms, for at most 15 seconds. 1 turns it off. 1 to 16. |
+| `runtime.idle_boost_thread` | `string` | `"GameThread"` | locked in game | The name that the game gives the guest thread whose sleep `idle_boost` watches. |
 
 ### kernel
 

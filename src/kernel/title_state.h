@@ -50,6 +50,7 @@
 #include <rex/title.h>
 #include <rex/types.h>
 
+#include "kernel/load_boost.h"
 #include "kernel/shim/heap.h"
 #include "kernel/stfs_device_registry.h"
 
@@ -199,6 +200,9 @@ class TitleState : public ITitleExit,
   kernel::GuestAddressSpace* GetAddressSpace() const { return memory_.get(); }
 
   GuestMemory& GetGuestMemory() const { return *guest_memory_; }
+
+  /** Returns the load boost, null unless runtime.faster_loading is on in a launched title. */
+  LoadBoost* GetLoadBoost() const { return load_boost_.get(); }
 
   /**
    * @return The file system, null before Load.
@@ -483,6 +487,7 @@ class TitleState : public ITitleExit,
   IRecompiledImage* image_ = nullptr;
   bool running_ = false;
   std::jthread monitor_;
+  std::unique_ptr<LoadBoost> load_boost_;
   rex::ui::IUISystem* attached_ui_ = nullptr;
   std::filesystem::path game_data_root_;
   filesystem::MountFlags game_flags_ = filesystem::MountFlags::kNone;

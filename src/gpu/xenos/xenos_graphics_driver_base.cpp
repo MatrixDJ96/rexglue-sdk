@@ -179,7 +179,8 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
       const u64 remaining_ticks = next_time > current_time ? next_time - current_time : 0;
       rex::platform::SleepFor(std::min<std::chrono::nanoseconds>(
           std::chrono::nanoseconds(
-              static_cast<i64>(static_cast<f64>(remaining_ticks) * nanoseconds_per_tick)),
+              static_cast<i64>(static_cast<f64>(remaining_ticks) * nanoseconds_per_tick /
+                               Clock::GetGuestTimeScalar())),
           kLongestSleep));
     }
   });
