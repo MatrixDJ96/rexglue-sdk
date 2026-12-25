@@ -113,6 +113,14 @@ Every program has these settings. Declared by [`AudioSettings`](../devices/audio
 | `apu.peak_limit` | `f64` | `0.0` |  | Silences a stream whose peak stays above it. When 0, the limit is off. 0.0 to 8.0. |
 | `apu.max_queued_frames` | `u32` | `8` | locked in game | Frames one stream may queue. 4 to 64. |
 
+### apu.sdl
+
+These settings exist while the SDL3 audio driver is selected. Declared by `SDL3AudioDriver` in `rexapu-sdl3`.
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `apu.sdl.force_surround` | `bool` | `false` | init only | Keep six channels on a device with 2 channels or fewer, and leave the downmix to SDL. No effect with `apu.force_stereo`. |
+
 ### hid
 
 Every program has these settings. Declared by [`InputSettings`](../devices/input.md).

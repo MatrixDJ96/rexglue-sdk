@@ -36,7 +36,7 @@ The host audio device requests samples at its own pace. For each request the aud
 
 - It takes the next frame from each open stream and adds them together. A stream with nothing queued adds silence and counts as an underrun.
 - It applies `apu.gain`, and mutes the output when `apu.mute` is on, or when `apu.mute_unfocused` is on and the window has no focus.
-- It mixes down to the channels of the device, six for a surround device and two for stereo. With `apu.force_stereo` on, the device opens with two channels and the mix always folds to stereo.
+- It mixes down to the channels of the device, six for a surround device and two for stereo. With `apu.force_stereo` on, the device opens with two channels and the mix always folds to stereo. With `apu.sdl.force_surround` on, the mix keeps its six channels on a stereo device and SDL folds them.
 - On a surround device it scales the center, surround and LFE channels by `apu.center`, `apu.surround` and `apu.lfe`. The fold to stereo does not read the three settings.
 
 `IAudioSystem::GetOutputChannels` returns the channel count of the open device, and 2 while no device is open.
