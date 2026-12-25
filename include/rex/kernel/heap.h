@@ -552,17 +552,14 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    *
    * @param unwatch_exact_range True to unwatch only the requested range.
    * @param unprotect True to restore host write access.
+   * @param invalidate_unwatched True to call the callbacks even when no page in the range is
+   * watched.
    * @return True when any page in the range was watched.
    */
   bool TriggerCallbacks(u32 virtual_address, u32 length, bool is_write, bool unwatch_exact_range,
-                        bool unprotect = true);
+                        bool unprotect = true, bool invalidate_unwatched = false);
 
-  /**
-   * Same as TriggerCallbacks, called with the watch lock held.
-   *
-   * @param invalidate_unwatched True to call the callbacks even when no page in the range is
-   * watched.
-   */
+  /** Same as TriggerCallbacks, called with the watch lock held. */
   bool TriggerCallbacksLocked(u32 virtual_address, u32 length, bool is_write,
                               bool unwatch_exact_range, bool unprotect = true,
                               bool invalidate_unwatched = false);
