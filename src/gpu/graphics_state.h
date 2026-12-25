@@ -52,6 +52,9 @@ struct GraphicsSystem::State {
   std::jthread present_thread;
   std::atomic<bool> present_finished{false};
 
+  /** Held by a capture, so that Stop does not release the driver under it. */
+  std::mutex capture_mutex;
+
   mutable std::mutex stats_mutex;
   std::deque<std::chrono::steady_clock::time_point> frame_times;
   u64 frame_count = 0;

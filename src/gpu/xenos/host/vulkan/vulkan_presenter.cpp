@@ -24,6 +24,7 @@
 #include <rex/math.h>
 #include <rex/bit.h>
 #include <rex/platform.h>
+#include <rex/utility.h>
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 
@@ -173,6 +174,162 @@ gpu::Surface::TypeFlags VulkanPresenter::GetSupportedSurfaceTypes() const {
     return 0;
   }
   return GetSurfaceTypesSupportedByInstance(vulkan_device_->GetVulkanInstance()->GetExtensions());
+}
+
+Result<FrameImage> VulkanPresenter::CaptureGuestOutput() {
+  const auto fail = [](const char* message) {
+    return Err<FrameImage>(ErrorCategory::kPlatform, message);
+  };
+
+  std::shared_ptr<GuestOutputImage> guest_output_image;
+  {
+    u32 guest_output_mailbox_index;
+    std::unique_lock<std::mutex> guest_output_consumer_lock(
+        ConsumeGuestOutput(guest_output_mailbox_index, nullptr, nullptr));
+    if (guest_output_mailbox_index != UINT32_MAX &&
+        guest_output_images_[guest_output_mailbox_index].ever_successfully_refreshed) {
+      guest_output_image = guest_output_images_[guest_output_mailbox_index].image;
+    }
+    // Incremented the reference count of the guest output image - safe to leave the consumer
+    // critical section now.
+  }
+  if (!guest_output_image) {
+    return Err<FrameImage>(ErrorCategory::kNotFound, "the title has not finished a frame yet");
+  }
+
+  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+  const VkDevice device = vulkan_device_->GetDevice();
+  const VkExtent2D image_extent = guest_output_image->GetExtent();
+  const size_t pixel_count = static_cast<size_t>(image_extent.width) * image_extent.height;
+
+  VkBuffer buffer;
+  VkDeviceMemory buffer_memory;
+  if (!objects::CreateDedicatedAllocationBuffer(
+          vulkan_device_, sizeof(u32) * pixel_count, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+          objects::MemoryPurpose::kReadback, buffer, buffer_memory)) {
+    return fail("the capture buffer could not be created");
+  }
+  const ScopeGuard buffer_guard([&] {
+    dfn.vkDestroyBuffer(device, buffer, nullptr);
+    dfn.vkFreeMemory(device, buffer_memory, nullptr);
+  });
+
+  VkCommandPoolCreateInfo command_pool_create_info = {};
+  command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+  command_pool_create_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+  command_pool_create_info.queueFamilyIndex = vulkan_device_->GetQueueFamilyGraphicsCompute();
+  VkCommandPool command_pool;
+  if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr, &command_pool) !=
+      VK_SUCCESS) {
+    return fail("the capture command pool could not be created");
+  }
+  const ScopeGuard command_pool_guard(
+      [&] { dfn.vkDestroyCommandPool(device, command_pool, nullptr); });
+
+  VkCommandBufferAllocateInfo command_buffer_allocate_info = {};
+  command_buffer_allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+  command_buffer_allocate_info.commandPool = command_pool;
+  command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  command_buffer_allocate_info.commandBufferCount = 1;
+  VkCommandBufferBeginInfo command_buffer_begin_info = {};
+  command_buffer_begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  command_buffer_begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  VkCommandBuffer command_buffer;
+  if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info, &command_buffer) !=
+          VK_SUCCESS ||
+      dfn.vkBeginCommandBuffer(command_buffer, &command_buffer_begin_info) != VK_SUCCESS) {
+    return fail("the capture command buffer could not be started");
+  }
+
+  VkImageMemoryBarrier image_memory_barrier = {};
+  image_memory_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+  image_memory_barrier.srcAccessMask = kGuestOutputInternalAccessMask;
+  image_memory_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  image_memory_barrier.oldLayout = kGuestOutputInternalLayout;
+  image_memory_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  image_memory_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  image_memory_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  image_memory_barrier.image = guest_output_image->GetImage();
+  image_memory_barrier.subresourceRange = objects::BuildSubresourceRange();
+  dfn.vkCmdPipelineBarrier(command_buffer, kGuestOutputInternalStageMask,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                           &image_memory_barrier);
+
+  VkBufferImageCopy buffer_image_copy = {};
+  buffer_image_copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+  buffer_image_copy.imageSubresource.layerCount = 1;
+  buffer_image_copy.imageExtent = {image_extent.width, image_extent.height, 1};
+  dfn.vkCmdCopyImageToBuffer(command_buffer, guest_output_image->GetImage(),
+                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &buffer_image_copy);
+
+  // A fence doesn't guarantee host visibility and availability.
+  VkBufferMemoryBarrier buffer_memory_barrier = {};
+  buffer_memory_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+  buffer_memory_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  buffer_memory_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+  buffer_memory_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  buffer_memory_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  buffer_memory_barrier.buffer = buffer;
+  buffer_memory_barrier.size = VK_WHOLE_SIZE;
+  std::swap(image_memory_barrier.srcAccessMask, image_memory_barrier.dstAccessMask);
+  std::swap(image_memory_barrier.oldLayout, image_memory_barrier.newLayout);
+  dfn.vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_HOST_BIT | kGuestOutputInternalStageMask, 0, 0,
+                           nullptr, 1, &buffer_memory_barrier, 1, &image_memory_barrier);
+  if (dfn.vkEndCommandBuffer(command_buffer) != VK_SUCCESS) {
+    return fail("the capture command buffer could not be recorded");
+  }
+
+  VulkanSubmissionTracker submission_tracker(vulkan_device_);
+  {
+    VulkanSubmissionTracker::FenceAcquisition fence_acquisition(
+        submission_tracker.AcquireFenceToAdvanceSubmission());
+    VkSubmitInfo submit_info = {};
+    submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit_info.commandBufferCount = 1;
+    submit_info.pCommandBuffers = &command_buffer;
+    VkResult submit_result = VK_ERROR_UNKNOWN;
+    if (fence_acquisition.GetFence() != VK_NULL_HANDLE) {
+      const VulkanDevice::Queue::Acquisition queue_acquisition =
+          vulkan_device_->AcquireQueue(vulkan_device_->GetQueueFamilyGraphicsCompute(), 0);
+      submit_result = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info,
+                                        fence_acquisition.GetFence());
+    }
+    if (submit_result != VK_SUCCESS) {
+      fence_acquisition.SubmissionFailedOrDiscarded();
+      return fail("the capture could not be submitted");
+    }
+  }
+  if (!submission_tracker.AwaitAllSubmissionsCompletion()) {
+    return fail("the capture did not complete");
+  }
+
+  // Unmapping will be done by freeing.
+  void* mapping;
+  if (dfn.vkMapMemory(device, buffer_memory, 0, VK_WHOLE_SIZE, 0, &mapping) != VK_SUCCESS) {
+    return fail("the capture buffer could not be mapped");
+  }
+  VkMappedMemoryRange memory_range = {};
+  memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+  memory_range.memory = buffer_memory;
+  memory_range.size = VK_WHOLE_SIZE;
+  if (dfn.vkInvalidateMappedMemoryRanges(device, 1, &memory_range) != VK_SUCCESS) {
+    return fail("the capture buffer could not be read");
+  }
+
+  FrameImage image;
+  image.width = image_extent.width;
+  image.height = image_extent.height;
+  image.pixels.resize(4 * pixel_count);
+  const u32* source = static_cast<const u32*>(mapping);
+  for (size_t i = 0; i < pixel_count; ++i) {
+    u8* pixel = &image.pixels[4 * i];
+    pixel[0] = ConvertUnorm10ToUnorm8(source[i]);
+    pixel[1] = ConvertUnorm10ToUnorm8(source[i] >> 10);
+    pixel[2] = ConvertUnorm10ToUnorm8(source[i] >> 20);
+    pixel[3] = 0xFF;
+  }
+  return image;
 }
 
 VkCommandBuffer VulkanPresenter::AcquireUISetupCommandBufferFromUIThread() {

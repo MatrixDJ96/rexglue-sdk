@@ -11,6 +11,7 @@
 #pragma once
 
 #include <rex/driver.h>
+#include <rex/gpu/frame_image.h>
 #include <rex/platform/native_window.h>
 #include <rex/overlay_renderer.h>
 #include <rex/guest.h>
@@ -96,6 +97,12 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
    * @return True when the image reached the window. FrameStats counts only those.
    */
   virtual bool EndPresent() = 0;
+
+  /** Copies the latest title frame, as IGraphicsSystem::CaptureFrame describes. Any thread. */
+  [[nodiscard]] virtual Result<FrameImage> CaptureFrame() {
+    return Err<FrameImage>(ErrorCategory::kNotImplemented,
+                           "the graphics driver cannot capture frames");
+  }
 };
 
 }  // namespace rex::gpu

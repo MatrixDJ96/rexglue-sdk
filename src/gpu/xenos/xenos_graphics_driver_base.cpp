@@ -111,6 +111,13 @@ bool XenosGraphicsDriverBase::EndPresent() {
   return presentation_ && presentation_->Present();
 }
 
+Result<FrameImage> XenosGraphicsDriverBase::CaptureFrame() {
+  if (!presentation_) {
+    return Err<FrameImage>(ErrorCategory::kNotFound, "there is no window to capture");
+  }
+  return presentation_->GetPresenter()->CaptureGuestOutput();
+}
+
 bool XenosGraphicsDriverBase::IsVSyncEnabled() const {
   return graphics_settings_ != nullptr ? graphics_settings_->vsync.Get() : true;
 }

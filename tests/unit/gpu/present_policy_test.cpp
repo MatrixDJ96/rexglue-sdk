@@ -11,6 +11,7 @@
 #include "rex_test.h"
 
 #include <chrono>
+#include <cmath>
 #include <string_view>
 #include <thread>
 #include <tuple>
@@ -204,4 +205,12 @@ REX_TEST_CASE("The pacer waits out the interval when no guest frame arrives", "[
   const auto start = std::chrono::steady_clock::now();
   CHECK_FALSE(pacer.Wait(start, false));
   CHECK(std::chrono::steady_clock::now() - start >= 40ms);
+}
+
+REX_TEST_CASE("A 10 bit channel rounds to the nearest 8 bit value", "[gpu]") {
+  for (rex::u32 value = 0; value < 1024; ++value) {
+    CAPTURE(value);
+    CHECK(ConvertUnorm10ToUnorm8(value) == std::lround(value * 255.0 / 1023.0));
+  }
+  CHECK(ConvertUnorm10ToUnorm8(0xFFFFFC00u) == 0);
 }
