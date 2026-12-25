@@ -4043,8 +4043,25 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
 
-  const u64 readback_key =
+  u64 readback_key =
       BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size);
+  if (GetVulkanSettings().readback_memexport_per_occurrence.Get()) {
+    // A title can export to the same range several times per frame (Fable II does, about twice per
+    // frame for some ranges). With one slot pair per range, the second export's "previous" copy is
+    // the first export's, still in the open submission, which forces the full synchronous path on
+    // every frame. Key the slots by the export's ordinal within the frame instead, so its previous
+    // copy is the same export from the last frame, which the GPU has long finished. The ordinal is
+    // capped so a frame that never ends (no swap, e.g. loading) cannot grow the slot table without
+    // bound.
+    constexpr u32 kMaxOccurrencesPerFrame = 64;
+    if (memexport_readback_counts_frame_ != frame_current_) {
+      memexport_readback_counts_frame_ = frame_current_;
+      memexport_readback_frame_counts_.clear();
+    }
+    const u32 occurrence =
+        std::min(memexport_readback_frame_counts_[readback_key]++, kMaxOccurrencesPerFrame - 1);
+    readback_key += occurrence * UINT64_C(0x9E3779B97F4A7C15);
+  }
   ReadbackBuffer& readback = memexport_readback_buffers_[readback_key];
   readback.last_used_frame = frame_current_;
 
@@ -4123,12 +4140,23 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
   readback.written_size[write_index] = total_size;
 
   CheckSubmissionFenceAndDeviceLoss(0);
+  bool previous_slot_written = readback.buffers[read_index] != VK_NULL_HANDLE &&
+                               readback.memories[read_index] != VK_NULL_HANDLE &&
+                               readback.mapped_data[read_index] != nullptr &&
+                               total_size <= readback.sizes[read_index] &&
+                               total_size <= readback.written_size[read_index] &&
+                               readback.submission_written[read_index] != 0;
+  if (previous_slot_written && GetXenosSettings().readback_memexport_fast_wait.Get() &&
+      readback.submission_written[read_index] > submission_completed_ &&
+      readback.submission_written[read_index] < GetCurrentSubmission()) {
+    // The previous copy was submitted but is still in flight. Wait for it instead of falling back
+    // to the current draw, so the data the guest reads is always one memexport draw old, whether or
+    // not the GPU has caught up. A copy recorded in the still-open submission is left to the full
+    // path below, as without this setting, so the open submission is never ended here.
+    CheckSubmissionFenceAndDeviceLoss(readback.submission_written[read_index]);
+  }
   bool previous_slot_ready =
-      readback.buffers[read_index] != VK_NULL_HANDLE &&
-      readback.memories[read_index] != VK_NULL_HANDLE &&
-      readback.mapped_data[read_index] != nullptr && total_size <= readback.sizes[read_index] &&
-      total_size <= readback.written_size[read_index] && readback.submission_written[read_index] &&
-      readback.submission_written[read_index] <= submission_completed_;
+      previous_slot_written && readback.submission_written[read_index] <= submission_completed_;
   if (!previous_slot_ready) {
     IssueDrawMemexportReadbackFullPath(total_size);
     readback.current_index = read_index;
@@ -4465,21 +4493,20 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
 }
 
 void VulkanCommandProcessor::EvictOldReadbackBuffers(
-    std::unordered_map<u64, ReadbackBuffer>& buffer_map) const {
+    std::unordered_map<u64, ReadbackBuffer>& buffer_map, size_t max_buffers,
+    u64 eviction_age_frames) const {
   if (buffer_map.empty()) {
     return;
   }
 
-  const u64 eviction_frame_floor = (frame_current_ > kReadbackBufferEvictionAgeFrames)
-                                       ? (frame_current_ - kReadbackBufferEvictionAgeFrames)
-                                       : 0;
+  const u64 eviction_frame_floor =
+      (frame_current_ > eviction_age_frames) ? (frame_current_ - eviction_age_frames) : 0;
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
   for (auto it = buffer_map.begin(); it != buffer_map.end();) {
     ReadbackBuffer& readback = it->second;
-    bool evict =
-        buffer_map.size() > kMaxReadbackBuffers || readback.last_used_frame < eviction_frame_floor;
+    bool evict = buffer_map.size() > max_buffers || readback.last_used_frame < eviction_frame_floor;
     if (!evict) {
       ++it;
       continue;
@@ -5067,8 +5094,15 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
       texture_transient_descriptor_sets_used_.pop_front();
     }
 
-    EvictOldReadbackBuffers(readback_buffers_);
-    EvictOldReadbackBuffers(memexport_readback_buffers_);
+    EvictOldReadbackBuffers(readback_buffers_, kMaxReadbackBuffers,
+                            kReadbackBufferEvictionAgeFrames);
+    if (GetVulkanSettings().readback_memexport_per_occurrence.Get()) {
+      EvictOldReadbackBuffers(memexport_readback_buffers_, kMaxMemexportReadbackBuffers,
+                              kMemexportReadbackBufferEvictionAgeFrames);
+    } else {
+      EvictOldReadbackBuffers(memexport_readback_buffers_, kMaxReadbackBuffers,
+                              kReadbackBufferEvictionAgeFrames);
+    }
 
     primitive_processor_->BeginFrame();
 

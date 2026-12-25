@@ -99,6 +99,12 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");
+  REX_SETTING(bool, readback_memexport_fast_wait, false,
+              "With readback_memexport_fast, wait for the previous memexport copy when the GPU "
+              "has not finished it yet, instead of reading the current draw. The guest then "
+              "always sees the data from one memexport draw back, at any frame rate, rather than "
+              "alternating between the previous and the current draw depending on how far the "
+              "GPU is behind");
   REX_SETTING(bool, terrain_tess_cpu, false,
               "Compute Fable II's terrain tessellation factors on the CPU so the memexport draw "
               "does not wait for the GPU every frame");

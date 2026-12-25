@@ -29,6 +29,14 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, readback_resolve, false, "Read render to texture results on the CPU");
   REX_SETTING(bool, readback_memexport, false,
               "Read data written by memory export in shaders on the CPU");
+  REX_SETTING(
+      bool, readback_memexport_per_occurrence, false,
+      "With gpu.xenos.readback_memexport_fast, give every memexport draw to the same "
+      "address range within a frame its own readback slot, so the Nth export of a frame "
+      "reads back the Nth export of the previous frame. Without this, the second and later "
+      "exports to a range in one frame find the previous copy still unsubmitted and fall "
+      "back to a full synchronous readback, which stalls the GPU thread for the whole frame "
+      "so far");
   REX_SETTING(bool, async_skip_incomplete_frames, true,
               "Skip presenting frames that skipped draws whose pipelines were still being "
               "created");

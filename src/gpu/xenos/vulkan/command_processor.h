@@ -484,7 +484,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 current_index = 0;
     u64 last_used_frame = 0;
   };
-  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map) const;
+  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map,
+                               size_t max_buffers, u64 eviction_age_frames) const;
   struct ResolveDownscaleConstants {
     u32 scale_x;
     u32 scale_y;
@@ -736,6 +737,13 @@ class VulkanCommandProcessor : public CommandProcessor {
   } active_occlusion_query_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+  /**
+   * How many memexport readbacks each (address, size) key has had in the frame
+   * memexport_readback_counts_frame_, so that repeated exports to the same range within a frame
+   * each get their own readback slot (see gpu.vulkan.readback_memexport_per_occurrence).
+   */
+  std::unordered_map<u64, u32> memexport_readback_frame_counts_;
+  u64 memexport_readback_counts_frame_ = 0;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

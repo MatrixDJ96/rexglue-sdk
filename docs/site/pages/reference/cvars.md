@@ -208,6 +208,7 @@ Copies of GPU results back to guest memory, for games that read what they render
 | `gpu.xenos.readback_resolve` | `string` | `"none"` |  | Copies the result of each render to texture resolve back to guest memory, for games that read it. `none` is off. `fast` and `some` read the result one frame late without waiting for the GPU, and `some` copies less often. `full` waits for the GPU and copies every resolve, which is slow. See [Readback Settings](#readback-settings). |
 | `gpu.xenos.readback_memexport` | `bool` | `true` |  | Copies data that shaders write with memory export back to guest memory, which keeps guest memory coherent and costs GPU and CPU synchronization. See [Readback Settings](#readback-settings). |
 | `gpu.xenos.readback_memexport_fast` | `bool` | `true` |  | Use the fast double buffered memexport readback when possible. It falls back to the full synchronous readback. |
+| `gpu.xenos.readback_memexport_fast_wait` | `bool` | `false` |  | With `readback_memexport_fast`, wait for the previous copy while the GPU has not finished it. The title then always reads data one draw old, at any frame rate. |
 | `gpu.xenos.terrain_tess_cpu` | `bool` | `false` |  | Compute the terrain tessellation factors of Fable II on the CPU, so that the title does not wait for the GPU to read them back. |
 | `gpu.xenos.skinning_cpu` | `bool` | `false` |  | Compute the memory export skinning of Fable II on the CPU, so that the title does not wait for the GPU to read it back. |
 | `gpu.xenos.memexport_skip_cpu_computed` | `bool` | `false` |  | Do not run a draw on the GPU when `terrain_tess_cpu` or `skinning_cpu` computed all of its output. |
@@ -286,6 +287,7 @@ See [Readback Settings](#readback-settings).
 |---|---|---|---|---|
 | `gpu.vulkan.readback_resolve` | `bool` | `false` |  | When true, the driver copies render to texture results back to guest memory as `fast` does for `gpu.xenos.readback_resolve`. See [Readback Settings](#readback-settings). |
 | `gpu.vulkan.readback_memexport` | `bool` | `false` |  | Copies data that shaders write with memory export back to guest memory. See [Readback Settings](#readback-settings). |
+| `gpu.vulkan.readback_memexport_per_occurrence` | `bool` | `false` |  | With `gpu.xenos.readback_memexport_fast`, give every memexport draw to the same address range within a frame its own readback slot, so the Nth export of a frame reads back the Nth export of the previous frame. Without this, the second and later exports to a range in one frame fall back to a full synchronous readback, which stalls the GPU thread. |
 
 #### Vulkan Switches
 

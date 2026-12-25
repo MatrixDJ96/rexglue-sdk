@@ -161,10 +161,22 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   static constexpr u32 kReadbackBufferSizeIncrement = 16 * 1024 * 1024;
   static constexpr size_t kMaxReadbackBuffers = 256;
   static constexpr u64 kReadbackBufferEvictionAgeFrames = 60;
+  /**
+   * Memexport readback slots are cheap to keep (most memexport readbacks are a
+   * few hundred bytes) and expensive to lose: the first readback through a new
+   * slot has no previous copy to return, so it takes the full synchronous path
+   * and stalls until the GPU has drained. Keep them long enough to survive a
+   * camera cut away from an object and back, at any frame rate.
+   */
   static constexpr u32 kMaxOcclusionQueries = 8192;
+  static constexpr size_t kMaxMemexportReadbackBuffers = 1024;
+  static constexpr u64 kMemexportReadbackBufferEvictionAgeFrames = 1800;
   static constexpr u32 kVertexFetchCount = 96;
 
   static u32 AlignReadbackBufferSize(u32 size) {
+    if (size < 64 * 1024) {
+      return rex::RoundUpPow2(size, 16u * 1024u);
+    }
     if (size < 1 * 1024 * 1024) {
       return rex::RoundUpPow2(size, 256u * 1024u);
     }
