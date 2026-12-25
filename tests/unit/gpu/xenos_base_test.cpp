@@ -464,6 +464,28 @@ REX_TEST_CASE_METHOD(Fixture, "One invalid page uploads only that page",
   CHECK(shared.recorded[1] == std::pair<rex::u32, rex::u32>((kStart >> page_size_log2) + 5, 1));
 }
 
+REX_TEST_CASE_METHOD(Fixture, "Shared memory reports every range the GPU uses, after its upload",
+                     "[gpu][xenos][shared_memory]") {
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  shared.record = true;
+  using Used = std::tuple<rex::u32, rex::u32, rex::u32>;
+  constexpr rex::u32 kStart = 0x100000;
+
+  REQUIRE(shared.RequestRange(kStart, 0x100));
+  CHECK(shared.used == std::vector<Used>{{kStart, 0x100, 1}});
+  // Valid pages take no upload, and are used all the same.
+  shared.used.clear();
+  REQUIRE(shared.RequestRange(kStart, 0x100));
+  const std::pair<rex::u32, rex::u32> ranges[] = {{kStart, 0x80}, {kStart + 0x80, 0x10}};
+  REQUIRE(shared.RequestRanges(ranges, std::size(ranges)));
+  CHECK(shared.used ==
+        std::vector<Used>{{kStart, 0x100, 1}, {kStart, 0x80, 1}, {kStart + 0x80, 0x10, 1}});
+  shared.used.clear();
+  shared.RangeWrittenByGPU(kStart + 0x100000, 0x200);
+  CHECK(shared.used == std::vector<Used>{{kStart + 0x100000, 0x200, 1}});
+}
+
 REX_TEST_CASE_METHOD(Fixture,
                      "An all-valid RequestRange stays valid while a neighbor page is invalidated",
                      "[gpu][xenos][shared_memory]") {

@@ -18,6 +18,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -83,6 +84,8 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
   /** False leaves the uploaded pages invalid, so the next request uploads them again. */
   bool mark_valid = true;
   std::vector<std::pair<rex::u32, rex::u32>> recorded;
+  /** The ranges reported as used by the GPU, with the number of uploads before each. */
+  std::vector<std::tuple<rex::u32, rex::u32, rex::u32>> used;
   /** The sparse allocations made, in allocations. */
   rex::u64 sparse_allocations = 0;
 
@@ -90,6 +93,11 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
   bool AllocateSparseHostGPUMemoryRange(rex::u32, rex::u32 length_allocations) override {
     sparse_allocations += length_allocations;
     return true;
+  }
+  void RangeAccessedByGpu(rex::u32 start, rex::u32 length) override {
+    if (record) {
+      used.emplace_back(start, length, uploads);
+    }
   }
   bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
     ++uploads;

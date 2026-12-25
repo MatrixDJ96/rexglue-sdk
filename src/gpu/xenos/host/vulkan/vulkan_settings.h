@@ -68,6 +68,10 @@ class VulkanSettings : public SettingOwner {
               "Render target implementation path. When empty, the driver uses host framebuffers",
               Allowed("", "fbo", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
+  REX_SETTING(bool, shared_memory_upload_first, false,
+              "Upload shared memory pages not yet accessed by the GPU in the current submission at "
+              "its beginning instead of interrupting the render pass",
+              kRequiresRestart);
   REX_SETTING(bool, skip_unused_index_address, true,
               "Don't upload the system constants again when only the index buffer address changed "
               "and the vertex shader doesn't read it");
