@@ -16,6 +16,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -56,6 +58,13 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   /** Creates the EDRAM buffer, descriptors, root signatures and pipelines. */
   bool Initialize();
   void Shutdown(bool from_destructor = false);
+
+  /**
+   * rt_pipeline_prewarm: creates the render targets and internal pipelines recorded in
+   * <storage_root>/<title ID>.rtp.d3d12.bin in earlier sessions, and keeps the file open to record
+   * the ones created later.
+   */
+  void InitializeInternalPipelineStorage(const std::filesystem::path& storage_root, u32 title_id);
 
   void CompletedSubmissionUpdated();
   void BeginSubmission();
@@ -699,6 +708,17 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    */
   ID3D12PipelineState* GetOrCreateDumpPipeline(DumpPipelineKey key);
   ID3D12PipelineState* GetOrCreateDirectResolvePipeline(DirectResolvePipelineKey key);
+
+  /**
+   * rt_pipeline_prewarm: render targets and internal pipelines created during a session, recorded
+   * to be created up front in the next one.
+   */
+  enum class InternalPipelineType : u32 {
+    kTransfer = 1,
+    kDump = 2,
+    kRenderTarget = 3,
+  };
+  void RecordInternalPipeline(InternalPipelineType type, u32 key);
   bool TryResolveCopyDirectly(const draw_state::ResolveRequest& resolve_info,
                               draw_state::ResolveCopyShaderIndex copy_shader,
                               bool draw_resolution_scaled);
@@ -768,6 +788,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   u64 direct_resolve_attempt_count_ = 0;
   u64 direct_resolve_success_count_ = 0;
   u64 direct_resolve_fallback_count_ = 0;
+
+  /** rt_pipeline_prewarm record file, closed if not recording. */
+  std::fstream internal_pipeline_storage_file_;
 
   /** Parameter 0 is 2 root constants (red, green). */
   ID3D12RootSignature* uint32_rtv_clear_root_signature_ = nullptr;

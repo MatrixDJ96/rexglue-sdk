@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -34,6 +35,7 @@
 #include <rex/xenos/state.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
+#include <rex/platform/file.h>
 #include <rex/bit.h>
 #include <rex/string/text.h>
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
@@ -893,7 +895,109 @@ bool D3D12RenderTargetCache::Initialize() {
   return true;
 }
 
+namespace {
+
+/**
+ * One record per render target or internal pipeline created during a session, appended to the
+ * storage file (rt_pipeline_prewarm).
+ */
+struct InternalPipelineRecord {
+  u32 type;
+  u32 version;
+  u64 key;
+
+  auto operator<=>(const InternalPipelineRecord&) const = default;
+};
+static_assert(sizeof(InternalPipelineRecord) == 16);
+/** 1 and 2 were written by the versions before ReXGlue 0.15. */
+constexpr u32 kInternalPipelineRecordVersion = 3;
+
+}  // namespace
+
+void D3D12RenderTargetCache::InitializeInternalPipelineStorage(
+    const std::filesystem::path& storage_root, u32 title_id) {
+  internal_pipeline_storage_file_.close();
+  if (!command_processor_.GetD3D12Settings().rt_pipeline_prewarm.Get() ||
+      GetPath() != Path::kHostRenderTargets) {
+    return;
+  }
+  const std::filesystem::path path = storage_root / std::format("{:08X}.rtp.d3d12.bin", title_id);
+  std::fstream file;
+  if (!platform::OpenStorageFile(file, path)) {
+    REXGPU_WARN(
+        "D3D12RenderTargetCache: Failed to open the internal pipeline storage file {} for writing",
+        rex::string::PathToUTF8(path));
+    return;
+  }
+
+  std::vector<InternalPipelineRecord> records;
+  InternalPipelineRecord record;
+  u64 valid_bytes = 0;
+  while (platform::ReadStorageFile(file, &record, sizeof(record)) == sizeof(record)) {
+    valid_bytes += sizeof(record);
+    if (record.version == kInternalPipelineRecordVersion) {
+      records.push_back(record);
+    }
+  }
+  // The read past the last record left the stream failed, which would drop every later write.
+  platform::ResetStorageFile(file, path, valid_bytes);
+  // A key may be recorded more than once (if render targets were destroyed and created again).
+  std::sort(records.begin(), records.end());
+  records.erase(std::unique(records.begin(), records.end()), records.end());
+
+  // The file is kept for recording only after this, so what is created here is not recorded again.
+  u32 pipelines_created = 0;
+  u32 render_targets_created = 0;
+  for (const InternalPipelineRecord& stored : records) {
+    switch (static_cast<InternalPipelineType>(stored.type)) {
+      case InternalPipelineType::kTransfer: {
+        TransferShaderKey key;
+        key.key = static_cast<u32>(stored.key);
+        if (static_cast<size_t>(key.mode) < static_cast<size_t>(TransferMode::kCount) &&
+            GetOrCreateTransferPipelines(key)) {
+          ++pipelines_created;
+        }
+      } break;
+      case InternalPipelineType::kDump: {
+        DumpPipelineKey key;
+        key.key = static_cast<u32>(stored.key);
+        if (GetOrCreateDumpPipeline(key)) {
+          ++pipelines_created;
+        }
+      } break;
+      case InternalPipelineType::kRenderTarget: {
+        RenderTargetKey key;
+        key.key = static_cast<u32>(stored.key);
+        if (!key.IsEmpty() && key.pitch_tiles_at_32bpp && GetOrCreateRenderTarget(key)) {
+          ++render_targets_created;
+        }
+      } break;
+      default:
+        break;
+    }
+  }
+  if (!records.empty()) {
+    REXGPU_INFO(
+        "D3D12RenderTargetCache: Created {} internal pipelines and {} render targets from the "
+        "storage",
+        pipelines_created, render_targets_created);
+  }
+  internal_pipeline_storage_file_ = std::move(file);
+}
+
+void D3D12RenderTargetCache::RecordInternalPipeline(InternalPipelineType type, u32 key) {
+  if (!internal_pipeline_storage_file_.is_open()) {
+    return;
+  }
+  const InternalPipelineRecord record = {static_cast<u32>(type), kInternalPipelineRecordVersion,
+                                         key};
+  platform::AppendStorageFile(internal_pipeline_storage_file_, &record, sizeof(record));
+  internal_pipeline_storage_file_.flush();
+}
+
 void D3D12RenderTargetCache::Shutdown(bool from_destructor) {
+  internal_pipeline_storage_file_.close();
+
   gpu::d3d12::objects::ReleaseAndNull(resolve_rov_clear_64bpp_pipeline_);
   gpu::d3d12::objects::ReleaseAndNull(resolve_rov_clear_32bpp_pipeline_);
   gpu::d3d12::objects::ReleaseAndNull(resolve_rov_clear_root_signature_);
@@ -1918,6 +2022,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   }
   device->CreateShaderResourceView(resource.Get(), &srv_desc, descriptor_srv.GetHandle());
 
+  RecordInternalPipeline(InternalPipelineType::kRenderTarget, key.key);
   auto render_target = std::make_unique<D3D12RenderTarget>(
       key, resource.Get(), std::move(descriptor_draw), std::move(descriptor_load_separate),
       std::move(descriptor_srv), std::move(descriptor_srv_stencil), resource_state);
@@ -3657,7 +3762,9 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
     pipelines = inserted_pipeline ? &inserted_pipeline : nullptr;
   }
 
-  if (!pipelines) {
+  if (pipelines) {
+    RecordInternalPipeline(InternalPipelineType::kTransfer, key.key);
+  } else {
     // Stencil bit copying uses only the stencil SRV, so srv_index_depth can't identify the source.
     const char* source_format_name =
         (root_parameter_mask & kTransferUsedRootParameterColorSRVBit)
@@ -5084,6 +5191,7 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(DumpPipelin
         std::format("RT Dump {} {}xMSAA", format_name,
                     static_cast<u32>(1) << static_cast<u32>(key.msaa_samples)));
     pipeline->SetName(reinterpret_cast<LPCWSTR>(pipeline_name.c_str()));
+    RecordInternalPipeline(InternalPipelineType::kDump, key.key);
   } else {
     REXGPU_ERROR(
         "D3D12RenderTargetCache: Failed to create a render target dumping "
