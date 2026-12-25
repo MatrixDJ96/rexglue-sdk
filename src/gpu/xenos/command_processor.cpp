@@ -26,6 +26,8 @@
 #include <rex/logging/log_category.h>
 #include <rex/chrono.h>
 #include "gpu/xenos/command_processor.h"
+#include "gpu/xenos/fable2/fable2_skinning.h"
+#include "gpu/xenos/fable2/fable2_terrain_tess.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
@@ -310,6 +312,26 @@ bool CommandProcessor::IsReadbackMemexportEnabled() const {
     return driver_readback_memexport_->Get();
   }
   return GetXenosSettings().readback_memexport.Get();
+}
+
+std::optional<PhysicalRange> CommandProcessor::ComputeMemexportOnCPU(
+    const Shader& vertex_shader) const {
+  u32 written_start = 0, written_length = 0;
+  const u64 vs_hash = vertex_shader.GetUcodeDataHash();
+  bool computed = false;
+  if (vs_hash == fable2::kFable2TerrainTessShader) {
+    computed = GetXenosSettings().terrain_tess_cpu.Get() &&
+               fable2::ComputeFable2TerrainTess(*register_file_, physical_memory_, vertex_shader,
+                                                written_start, written_length);
+  } else if (vs_hash == fable2::kFable2SkinningShader) {
+    computed = GetXenosSettings().skinning_cpu.Get() &&
+               fable2::ComputeFable2Skinning(*register_file_, physical_memory_, vertex_shader,
+                                             nullptr, written_start, written_length);
+  }
+  if (!computed) {
+    return std::nullopt;
+  }
+  return PhysicalRange{written_start, written_length};
 }
 
 const XenosSettings& CommandProcessor::GetXenosSettings() const {
