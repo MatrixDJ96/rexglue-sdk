@@ -197,6 +197,7 @@ How the finished frame is shown in the window.
 | `gpu.xenos.present_safe_area_y` | `i32` | `90` |  | The vertical safe area as a percent of the screen. 50 to 100. |
 | `gpu.xenos.present_allow_overscan_cutoff` | `bool` | `false` |  | Allow the presented image to cut off the overscan area. |
 | `gpu.xenos.present_dither` | `bool` | `false` |  | Dither when presenting to an 8 bit swap chain. |
+| `gpu.xenos.guest_frame_limit` | `f64` | `0.0` |  | Most frames per second that the game may finish. When 0, there is no limit. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. See [Picture and Frame Rate](../devices/graphics.md#picture-and-frame-rate). |
 | `gpu.xenos.swap_post_effect` | `string` | `"none"` | requires restart | Antialiasing filter applied to the final image. `none`, `fxaa` or `fxaa_extreme`. |
 
 #### Readback

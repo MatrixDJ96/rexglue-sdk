@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <thread>
 
+#include "gpu/frame_schedule.h"
 #include "gpu/graphics_state.h"
 
 namespace rex::gpu {
@@ -72,12 +73,7 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
     const f64 limit = owner.GetSettings().frame_limit.Get();
     const auto now = std::chrono::steady_clock::now();
     if (limit > 0.0) {
-      const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-          std::chrono::duration<f64>(1.0 / limit));
-      next_present += period;
-      if (next_present + period < now) {
-        next_present = now;
-      }
+      next_present = GetNextFrameTime(next_present, limit, now);
       SleepUntil(next_present, stop);
     } else {
       next_present = now;
