@@ -57,6 +57,30 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
   REX_SETTING(std::string, idle_boost_thread, "GameThread",
               "Name of the guest thread whose sleep starts idle_boost", kLockedInGame);
 
+  REX_SETTING(bool, audio_worker_high_priority, false,
+              "Run the audio worker thread at above-normal priority (Windows only). "
+              "Can reduce dropouts when the CPU is busy",
+              kRequiresRestart);
+  // A kick decodes its contexts inline (see WriteRegister), and a kick is the
+  // only thing that enables a context, so the sweep this wakes normally finds
+  // nothing left to do. It still costs a thread wake and a pass over all 320
+  // contexts per kick, and a title can kick several times per audio frame.
+  REX_SETTING(bool, xma_kick_wakes_worker, true,
+              "Wake the XMA worker to sweep every context after each kick, though the "
+              "kick has already decoded its own contexts inline. Off saves a thread wake "
+              "per kick");
+  // The yield is inherited from Xenia and lets a title that polls
+  // XAudioGetVoiceCategoryVolumeChangeMask in a loop give the CPU away. Fable II
+  // instead calls it at most once per mix pass, in
+  // AudioRender_UpdateAndRun_82CDABC8 just before it releases the semaphore that
+  // wakes its mixing workers. A 1 us sleep is a short nanosleep on Linux, so on a
+  // busy machine the render thread can hand away the rest of its timeslice at the
+  // worst moment, once per 5.3 ms frame. On Windows it is a busy wait of 1 us.
+  REX_SETTING(bool, audio_volume_mask_yield, true,
+              "Sleep 1 us in XAudioGetVoiceCategoryVolumeChangeMask, which yields the CPU on "
+              "Linux. Off can reduce audio dropouts there in titles that call it once per mix, "
+              "not in a polling loop");
+
   RuntimeSettings();
 };
 

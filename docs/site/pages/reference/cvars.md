@@ -405,6 +405,9 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `runtime.idle_boost` | `f64` | `16.0` | locked in game | Guest clock speed with `faster_loading` in the first 30 seconds of a load, while the thread of `idle_boost_thread` mostly sleeps and little is read. 1 turns it off. 1 to 16. |
 | `runtime.stall_boost` | `f64` | `8.0` | locked in game | Guest clock speed with `faster_loading` while a load swaps no frame for 250 ms, for at most 15 seconds. 1 turns it off. 1 to 16. |
 | `runtime.idle_boost_thread` | `string` | `"GameThread"` | locked in game | The name that the game gives the guest thread whose sleep `idle_boost` watches. |
+| `runtime.audio_worker_high_priority` | `bool` | `false` | requires restart | Run the audio worker thread at above-normal priority. Windows only. Can reduce dropouts when the CPU is busy. |
+| `runtime.xma_kick_wakes_worker` | `bool` | `true` |  | Wake the XMA worker to sweep every context after each kick, though the kick has already decoded its own contexts. Off saves a thread wake for each kick. |
+| `runtime.audio_volume_mask_yield` | `bool` | `true` |  | Sleep 1 us in `XAudioGetVoiceCategoryVolumeChangeMask`, which yields the CPU on Linux. Off can reduce audio dropouts there in a game that calls it once for each mix, not in a polling loop. |
 
 ### kernel
 

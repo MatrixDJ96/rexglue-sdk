@@ -19,6 +19,7 @@
 #include <rex/kernel/types/status.h>
 
 #include "kernel/apu.h"
+#include "kernel/settings_access.h"
 #include <rex/kernel/thread_state.h>
 #include "kernel/title_state.h"
 #include "kernel/kernel.h"
@@ -43,7 +44,9 @@ u32 XAudioGetSpeakerConfig_entry(MappedU32 config_ptr) {
 u32 XAudioGetVoiceCategoryVolumeChangeMask_entry(MappedVoid driver_ptr, MappedU32 out_ptr) {
   REX_ASSERT((driver_ptr.GetGuestAddress() & 0xFFFF0000) == 0x41550000);
 
-  rex::kernel::KernelThread::SleepFor(std::chrono::microseconds(1));
+  if (GetRuntimeSettings().audio_volume_mask_yield.Get()) {
+    rex::kernel::KernelThread::SleepFor(std::chrono::microseconds(1));
+  }
 
   *out_ptr = 0;
   return X_ERROR_SUCCESS;

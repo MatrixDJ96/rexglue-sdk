@@ -267,7 +267,9 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
         }
       }
     }
-    work_event_->Set();
+    if (GetRuntimeSettings().xma_kick_wakes_worker.Get()) {
+      work_event_->Set();
+    }
   } else if (r >= XMARegister::Context0Lock && r <= XMARegister::Context9Lock) {
     // XMADisableContext writes the lock registers.
     u32 base_context_id = (r - XMARegister::Context0Lock) * 32;
