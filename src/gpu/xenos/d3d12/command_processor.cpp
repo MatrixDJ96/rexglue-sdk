@@ -4787,6 +4787,12 @@ void D3D12CommandProcessor::EvictOldReadbackBuffers(
                                        : 0;
   for (auto it = buffer_map.begin(); it != buffer_map.end();) {
     ReadbackBuffer& readback = it->second;
+    // The GPU may still be writing to a buffer of a submission that has not completed.
+    if (std::max(readback.submission_written[0], readback.submission_written[1]) >
+        submission_completed_) {
+      ++it;
+      continue;
+    }
     bool evict =
         buffer_map.size() > kMaxReadbackBuffers || readback.last_used_frame < eviction_frame_floor;
     if (!evict) {

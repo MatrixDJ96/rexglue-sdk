@@ -4699,6 +4699,12 @@ void VulkanCommandProcessor::EvictOldReadbackBuffers(
   const VkDevice device = vulkan_device->GetDevice();
   for (auto it = buffer_map.begin(); it != buffer_map.end();) {
     ReadbackBuffer& readback = it->second;
+    // The GPU may still be writing to a buffer of a submission that has not completed.
+    if (std::max(readback.submission_written[0], readback.submission_written[1]) >
+        submission_completed_) {
+      ++it;
+      continue;
+    }
     bool evict = buffer_map.size() > max_buffers || readback.last_used_frame < eviction_frame_floor;
     if (!evict) {
       ++it;
