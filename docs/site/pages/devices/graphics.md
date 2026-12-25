@@ -37,6 +37,9 @@ These settings change the picture and the frame rate. See [gpu](../reference/cva
 
 `gpu.xenos.present_aspect` is for a game whose picture changes shape while it runs. A game that renders wider than 16:9 and plays 16:9 movies can set it to `16:9` at run time while a movie is on screen, and to empty afterwards. With `gpu.xenos.present_letterbox` on, the bars keep this ratio. With it off, the image fills the window, and the ratio only changes how much `gpu.xenos.present_allow_overscan_cutoff` cuts off.
 
+`IGraphicsSystem::SetColorGrade` changes the colors of each finished frame, for features such as the filters of a photo mode. A `SwapColorGrade` holds a color matrix, contrast, gamma, tints for dark and bright tones, and a fade color. The driver applies it after the gamma ramp and before antialiasing, so the window and captures show it. Any thread can set it, and a grade with `enabled` false turns the pass off. The Vulkan driver does not apply it when the frame needs its graphics fallback in place of compute, and the Direct3D 12 driver on an adapter without typed UAV loads of the output format.
+
+
 ## Xenos Drivers
 
 The three Xenos drivers, for Direct3D 12, Vulkan and no GPU, derive from `XenosGraphicsDriverBase` in the static library `rexgpu-xenos-base`. The base class holds what all three share:

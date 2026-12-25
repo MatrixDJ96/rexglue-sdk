@@ -36,9 +36,11 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include <rex/gpu/color_grade.h>
 #include <rex/title.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+#include "gpu/xenos/vulkan/color_grade_glsl.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/register_copy.h"
 #include "gpu/xenos/xenos_counters.h"
@@ -1718,6 +1720,44 @@ bool VulkanCommandProcessor::SetupContext() {
     }
   }
 
+  // Swap colour grade (optional: without it, the grade is just skipped).
+  {
+    VkPipelineLayoutCreateInfo color_grade_layout_create_info = {};
+    color_grade_layout_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    color_grade_layout_create_info.setLayoutCount = 1;
+    color_grade_layout_create_info.pSetLayouts = &swap_descriptor_set_layout_storage_image_;
+    VkPushConstantRange color_grade_push_constant_range = {};
+    color_grade_push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    color_grade_push_constant_range.offset = 0;
+    color_grade_push_constant_range.size = sizeof(SwapColorGradeConstants);
+    color_grade_layout_create_info.pushConstantRangeCount = 1;
+    color_grade_layout_create_info.pPushConstantRanges = &color_grade_push_constant_range;
+    if (dfn.vkCreatePipelineLayout(device, &color_grade_layout_create_info, nullptr,
+                                   &swap_color_grade_pipeline_layout_) == VK_SUCCESS) {
+      auto create_color_grade_pipeline = [&](std::string_view format, VkPipeline& pipeline_out) {
+        std::vector<u32> spirv;
+        std::string compile_error;
+        if (!CompileGLSLToSPIRV(VK_SHADER_STAGE_COMPUTE_BIT, GetSwapColorGradeComputeSource(format),
+                                spirv, compile_error)) {
+          REXGPU_WARN("Failed to compile the swap colour grade shader to SPIR-V: {}",
+                      compile_error);
+          return;
+        }
+        pipeline_out = gpu::vulkan::objects::CreateComputePipeline(
+            vulkan_device, swap_color_grade_pipeline_layout_, spirv.data(),
+            sizeof(u32) * spirv.size());
+      };
+      create_color_grade_pipeline("rgb10_a2", swap_color_grade_pipeline_);
+      create_color_grade_pipeline("rgba16f", swap_color_grade_fxaa_source_pipeline_);
+    }
+    if (swap_color_grade_pipeline_ == VK_NULL_HANDLE) {
+      REXGPU_WARN("Swap colour grade unavailable (pipeline creation failed)");
+    } else {
+      REXGPU_INFO("Swap colour grade ready (FXAA source: {})",
+                  swap_color_grade_fxaa_source_pipeline_ != VK_NULL_HANDLE);
+    }
+  }
+
   VkPipelineLayoutCreateInfo resolve_downscale_layout_create_info = {};
   resolve_downscale_layout_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
   VkDescriptorSetLayout resolve_downscale_set_layout =
@@ -1882,6 +1922,12 @@ void VulkanCommandProcessor::ShutdownContext() {
                                              swap_apply_gamma_256_entry_table_fxaa_luma_pipeline_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device,
                                              swap_apply_gamma_render_pass_);
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                             swap_color_grade_fxaa_source_pipeline_);
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                             swap_color_grade_pipeline_);
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
+                                             swap_color_grade_pipeline_layout_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
                                              swap_fxaa_pipeline_layout_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
@@ -2581,6 +2627,47 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
           u32 group_count_x = (guest_output_width + 15) / 16;
           u32 group_count_y = (guest_output_height + 7) / 8;
           deferred_command_buffer_.CmdVkDispatch(group_count_x, group_count_y, 1);
+
+          // Swap colour grade (photo mode filters), in place on what the gamma pass just wrote, so
+          // FXAA, presentation and screenshots all see it. Only on this compute path.
+          const std::optional<SwapColorGrade> grade = GetSwapColorGrade();
+          VkPipeline color_grade_pipeline =
+              use_fxaa ? swap_color_grade_fxaa_source_pipeline_ : swap_color_grade_pipeline_;
+          if (color_grade_pipeline != VK_NULL_HANDLE && grade) {
+            PushImageMemoryBarrier(use_fxaa ? swap_fxaa_source_image_ : vulkan_context.GetImage(),
+                                   guest_output_subresource_range,
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                                   VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                                   VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+            SubmitBarriers(true);
+            // The destination storage descriptor already points at that image.
+            deferred_command_buffer_.CmdVkBindDescriptorSets(
+                VK_PIPELINE_BIND_POINT_COMPUTE, swap_color_grade_pipeline_layout_, 0, 1,
+                &swap_descriptor_destination_storage, 0, nullptr);
+            SwapColorGradeConstants grade_constants;
+            grade_constants.size[0] = guest_output_width;
+            grade_constants.size[1] = guest_output_height;
+            grade_constants.contrast = grade->contrast;
+            grade_constants.gamma = grade->gamma;
+            std::memcpy(grade_constants.row_r, grade->row_r, sizeof(grade->row_r));
+            std::memcpy(grade_constants.row_g, grade->row_g, sizeof(grade->row_g));
+            std::memcpy(grade_constants.row_b, grade->row_b, sizeof(grade->row_b));
+            std::memcpy(grade_constants.shadows, grade->shadows, sizeof(grade->shadows));
+            std::memcpy(grade_constants.highlights, grade->highlights, sizeof(grade->highlights));
+            std::memcpy(grade_constants.fade, grade->fade, sizeof(grade->fade));
+            deferred_command_buffer_.CmdVkPushConstants(swap_color_grade_pipeline_layout_,
+                                                        VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                                        sizeof(grade_constants), &grade_constants);
+            BindExternalComputePipeline(color_grade_pipeline);
+            deferred_command_buffer_.CmdVkDispatch(group_count_x, group_count_y, 1);
+            static bool grade_logged = false;
+            if (!grade_logged) {
+              grade_logged = true;
+              REXGPU_INFO("Swap colour grade applied ({}x{}, {})", guest_output_width,
+                          guest_output_height, use_fxaa ? "FXAA source" : "guest output");
+            }
+          }
 
           if (use_fxaa) {
             PushImageMemoryBarrier(swap_fxaa_source_image_, guest_output_subresource_range,

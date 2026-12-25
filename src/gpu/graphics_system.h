@@ -38,6 +38,8 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   std::string GetDriverName() const override;
   void ReportFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
+  void SetColorGrade(const SwapColorGrade& grade) override;
+  std::optional<SwapColorGrade> GetColorGrade() const override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,

@@ -10,8 +10,10 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 
+#include <rex/gpu/color_grade.h>
 #include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/setting.h>
@@ -55,7 +57,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
@@ -70,6 +72,12 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
 
   /** Returns the frame counters. Any thread. The result is a snapshot. */
   virtual FrameStats GetFrameStats() const = 0;
+
+  /** Sets the color grade of the title frames, as SetSwapColorGrade does. Any thread. */
+  virtual void SetColorGrade(const SwapColorGrade& grade) = 0;
+
+  /** Returns the color grade in use, or nullopt when it is off. Any thread. */
+  virtual std::optional<SwapColorGrade> GetColorGrade() const = 0;
 };
 
 }  // namespace rex::gpu
