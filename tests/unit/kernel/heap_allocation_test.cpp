@@ -915,6 +915,45 @@ REX_TEST_CASE("A protect to read write arms a physical range watched while read 
   CHECK(range.Seen().length == static_cast<u32>(rex::memory::GetPageSize()));
 }
 
+REX_TEST_CASE("Watching and writing a range with watched pages in it keeps the access of each page",
+              "[kernel][physical]") {
+  if (rex::memory::GetPageSize() != rex::kernel::kPageSize4KiB) {
+    SKIP("the ranges below are in 4 KiB pages");
+  }
+  constexpr u32 kPage = rex::kernel::kPageSize4KiB;
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  u32 address = 0;
+  REQUIRE(view.Alloc(8 * kPage, kPage, kViewReserveCommit, kViewReadWrite, true, &address));
+  auto* host = memory.TranslateVirtual<u8*>(address);
+  const auto access_of = [host](u32 page) {
+    size_t length = 1;
+    rex::memory::PageAccess access = rex::memory::PageAccess::kNoAccess;
+    REQUIRE(rex::memory::QueryProtect(host + page * kPage, length, access));
+    return access;
+  };
+  const u32 physical = view.GetPhysicalAddress(address);
+  REQUIRE(view.Protect(address + 5 * kPage, kPage, rex::kernel::kMemoryProtectRead));
+  REQUIRE(view.Protect(address + 6 * kPage, kPage, rex::kernel::kMemoryProtectNoAccess));
+
+  view.EnableAccessCallbacks(physical + 2 * kPage, kPage, true, false);
+  view.EnableAccessCallbacks(physical, 8 * kPage, true, false);
+  for (u32 page = 0; page < 8; ++page) {
+    CHECK(access_of(page) ==
+          (page == 6 ? rex::memory::PageAccess::kNoAccess : rex::memory::PageAccess::kReadOnly));
+  }
+
+  view.TriggerCallbacks(address + 2 * kPage, kPage, true, true);
+  CHECK(access_of(2) == rex::memory::PageAccess::kReadWrite);
+  view.TriggerCallbacks(address, 8 * kPage, true, true);
+  for (u32 page = 0; page < 8; ++page) {
+    CHECK(access_of(page) == (page == 5   ? rex::memory::PageAccess::kReadOnly
+                              : page == 6 ? rex::memory::PageAccess::kNoAccess
+                                          : rex::memory::PageAccess::kReadWrite));
+  }
+  CHECK(view.Release(address));
+}
+
 REX_TEST_CASE("LookupHeapByType selects correct heap", "[kernel][heap]") {
   auto& memory = GetTestMemory();
 

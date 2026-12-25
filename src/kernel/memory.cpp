@@ -2228,7 +2228,21 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
                                                ? rex::memory::PageAccess::kNoAccess
                                                : rex::memory::PageAccess::kReadOnly;
   u8* protect_base = membase_ + heap_base_;
-  u32 protect_system_page_first = UINT32_MAX;
+  // Runs of pages to protect may include short stretches of pages that already
+  // have the target protection (already watched, or read-only for the guest),
+  // so a fragmented range is protected with fewer mprotect calls.
+  constexpr u32 kMaxMergedGap = 16;
+  u32 protect_run_first = UINT32_MAX;
+  u32 protect_run_last = 0;
+  auto flush_protect_run = [&]() {
+    if (protect_run_first != UINT32_MAX) {
+      rex::memory::Protect(
+          protect_base + static_cast<size_t>(protect_run_first) * system_page_size_,
+          static_cast<size_t>(protect_run_last + 1 - protect_run_first) * system_page_size_,
+          protect_access);
+      protect_run_first = UINT32_MAX;
+    }
+  };
   const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
   for (u32 i = system_page_first; i <= system_page_last; ++i) {
@@ -2250,8 +2264,12 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
             ? GetHostPageGuestAccess(i)
             : ToPageAccess(page_table_[guest_page_number].current_protect);
     bool protect_system_page = false;
+    // Whether the page already has the protection being applied, so it may be
+    // included in a run with the same protection.
+    bool page_already_protected = false;
     if (enable_invalidation_notifications) {
       if (current_page_access == rex::memory::PageAccess::kReadWrite) {
+        page_already_protected = true;
         if ((page_flags_block.notify_on_invalidation & page_flags_bit) == 0) {
           protect_system_page = true;
           page_flags_block.notify_on_invalidation |= page_flags_bit;
@@ -2259,27 +2277,20 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
         page_flags_block.notify_on_write_enable &= ~page_flags_bit;
       } else if (HasCommittedGuestPage(i)) {
         page_flags_block.notify_on_write_enable |= page_flags_bit;
+        page_already_protected = current_page_access == rex::memory::PageAccess::kReadOnly;
       }
     }
     if (protect_system_page) {
-      if (protect_system_page_first == UINT32_MAX) {
-        protect_system_page_first = i;
+      if (protect_run_first == UINT32_MAX) {
+        protect_run_first = i;
       }
-    } else {
-      if (protect_system_page_first != UINT32_MAX) {
-        rex::memory::Protect(
-            protect_base + static_cast<size_t>(protect_system_page_first) * system_page_size_,
-            static_cast<size_t>(i - protect_system_page_first) * system_page_size_, protect_access);
-        protect_system_page_first = UINT32_MAX;
-      }
+      protect_run_last = i;
+    } else if (!page_already_protected ||
+               (protect_run_first != UINT32_MAX && i - protect_run_last > kMaxMergedGap)) {
+      flush_protect_run();
     }
   }
-  if (protect_system_page_first != UINT32_MAX) {
-    rex::memory::Protect(
-        protect_base + static_cast<size_t>(protect_system_page_first) * system_page_size_,
-        static_cast<size_t>(system_page_last + 1 - protect_system_page_first) * system_page_size_,
-        protect_access);
-  }
+  flush_protect_run();
 }
 
 bool PhysicalHeap::TriggerCallbacks(u32 virtual_address, u32 length, bool is_write,
@@ -2365,42 +2376,44 @@ void PhysicalHeap::UnwatchSystemPagesLocked(u32 system_page_first, u32 system_pa
   const u32 block_index_last = system_page_last >> 6;
   if (unprotect) {
     u8* protect_base = membase_ + heap_base_;
-    u32 unprotect_system_page_first = UINT32_MAX;
+    // As in EnableAccessCallbacks, runs may include short stretches of pages
+    // that are already writable (guest read-write and not watched).
+    constexpr u32 kMaxMergedGap = 16;
+    u32 unprotect_run_first = UINT32_MAX;
+    u32 unprotect_run_last = 0;
+    auto flush_unprotect_run = [&]() {
+      if (unprotect_run_first != UINT32_MAX) {
+        rex::memory::Protect(
+            protect_base + static_cast<size_t>(unprotect_run_first) * system_page_size_,
+            static_cast<size_t>(unprotect_run_last + 1 - unprotect_run_first) * system_page_size_,
+            rex::memory::PageAccess::kReadWrite);
+        unprotect_run_first = UINT32_MAX;
+      }
+    };
     for (u32 i = system_page_first; i <= system_page_last; ++i) {
-      bool unprotect_page = (system_page_flags_[i >> 6].notify_on_invalidation &
-                             (static_cast<u64>(1) << (i & 63))) != 0;
-      if (unprotect_page) {
-        u32 guest_page_number =
-            rex::SatSub(i * system_page_size_, GetHostAddressOffset()) >> page_size_shift_;
-        const rex::memory::PageAccess guest_access =
-            page_size_ < system_page_size_
-                ? GetHostPageGuestAccess(i)
-                : ToPageAccess(page_table_[guest_page_number].current_protect);
-        if (guest_access != rex::memory::PageAccess::kReadWrite) {
-          unprotect_page = false;
-        }
+      const bool watched = (system_page_flags_[i >> 6].notify_on_invalidation &
+                            (static_cast<u64>(1) << (i & 63))) != 0;
+      if (!watched && unprotect_run_first == UINT32_MAX) {
+        continue;
       }
-      if (unprotect_page) {
-        if (unprotect_system_page_first == UINT32_MAX) {
-          unprotect_system_page_first = i;
+      u32 guest_page_number =
+          rex::SatSub(i * system_page_size_, GetHostAddressOffset()) >> page_size_shift_;
+      const bool guest_writable =
+          (page_size_ < system_page_size_
+               ? GetHostPageGuestAccess(i)
+               : ToPageAccess(page_table_[guest_page_number].current_protect)) ==
+          rex::memory::PageAccess::kReadWrite;
+      if (watched && guest_writable) {
+        if (unprotect_run_first == UINT32_MAX) {
+          unprotect_run_first = i;
         }
-      } else {
-        if (unprotect_system_page_first != UINT32_MAX) {
-          rex::memory::Protect(
-              protect_base + static_cast<size_t>(unprotect_system_page_first) * system_page_size_,
-              static_cast<size_t>(i - unprotect_system_page_first) * system_page_size_,
-              rex::memory::PageAccess::kReadWrite);
-          unprotect_system_page_first = UINT32_MAX;
-        }
+        unprotect_run_last = i;
+      } else if (!guest_writable || !HasCommittedGuestPage(i) ||
+                 i - unprotect_run_last > kMaxMergedGap) {
+        flush_unprotect_run();
       }
     }
-    if (unprotect_system_page_first != UINT32_MAX) {
-      rex::memory::Protect(
-          protect_base + static_cast<size_t>(unprotect_system_page_first) * system_page_size_,
-          static_cast<size_t>(system_page_last + 1 - unprotect_system_page_first) *
-              system_page_size_,
-          rex::memory::PageAccess::kReadWrite);
-    }
+    flush_unprotect_run();
   }
 
   for (u32 i = block_index_first; i <= block_index_last; ++i) {
