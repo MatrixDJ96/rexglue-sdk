@@ -18,6 +18,7 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/sync.h>
 
+#include "kernel/settings_access.h"
 #include "kernel/thread_wait.h"
 #include "kernel/xma/decoder.h"
 #include "kernel/title_state.h"
@@ -79,6 +80,11 @@ Result<void> APU::Setup() {
 }
 
 void APU::WorkerMain() {
+#if REX_PLATFORM_WIN32
+  if (GetRuntimeSettings().audio_worker_high_priority.Get()) {
+    platform::SetCurrentThreadPriority(platform::ThreadPriority::kAboveNormal);
+  }
+#endif
   while (worker_running_) {
     auto result = platform::WaitAny(wait_handles_.data(), wait_handles_.size(), true,
                                     std::chrono::milliseconds(500));
