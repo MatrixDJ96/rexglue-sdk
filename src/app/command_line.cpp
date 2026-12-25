@@ -130,7 +130,7 @@ void ParseCommandLine(const CLIArgList& args, std::span<const CLIAction> actions
     if (negated) {
       name.remove_prefix(3);
     }
-    if (!IsSettingName(name) && !(IsNamePart(name) && settings.IsAlias(name))) {
+    if (!IsSettingName(name) && !settings.IsAlias(name)) {
       REXLOG_WARN("unknown option '{}', so it is ignored", text);
       continue;
     }

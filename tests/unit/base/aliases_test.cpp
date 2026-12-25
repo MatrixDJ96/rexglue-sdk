@@ -432,6 +432,21 @@ REX_TEST_CASE("an old flat name on the command line sets the new setting", "[bas
   app.Finish();
 }
 
+REX_TEST_CASE("an alias with capitals works on the command line", "[base][aliases]") {
+  HarnessApp app;
+  app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    settings.AddAlias("flushEvery", "log.flush_interval");
+    const std::vector<std::string> args = {"--flushEvery=6"};
+    rex::app::detail::ParseCommandLine(rex::CLIArgList::Parse(args));
+    auto found = REX_SETTINGS().Find("log.flush_interval");
+    REQUIRE(found);
+    CHECK((*found)->GetText() == "6");
+    return rex::Ok();
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
 REX_TEST_CASE("an old flat name in a config file sets the new setting", "[base][aliases]") {
   HarnessApp app;
   app.configure = [&](rex::SettingsRegistry&) -> rex::Result<void> {
