@@ -168,7 +168,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * and stalls until the GPU has drained. Keep them long enough to survive a
    * camera cut away from an object and back, at any frame rate.
    */
-  static constexpr u32 kMaxOcclusionQueries = 8192;
   static constexpr size_t kMaxMemexportReadbackBuffers = 1024;
   static constexpr u64 kMemexportReadbackBufferEvictionAgeFrames = 1800;
   static constexpr u32 kVertexFetchCount = 96;
@@ -191,14 +190,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   static u64 BuildMemexportReadbackKey(u32 first_base_address_dwords, u32 total_size) {
     return (static_cast<u64>(first_base_address_dwords) << 32) | static_cast<u64>(total_size);
   }
-
-  /**
-   * Takes the next host occlusion query index, wrapping at kMaxOcclusionQueries.
-   *
-   * @param host_index_out Receives the index.
-   * @return Always true.
-   */
-  bool AcquireOcclusionQueryIndex(u32& host_index_out);
 
   /** Marks every vertex fetch constant as needing a new upload. */
   void InvalidateAllVertexBufferResidency();
@@ -404,6 +395,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   virtual bool IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                          IndexBuffer* index_buffer_info, bool major_mode_explicit) = 0;
   virtual bool IssueCopy() = 0;
+  /** Called for a draw of the title that the driver could not run. */
+  virtual void OnDrawSkipped() {}
 
   SwapPostEffect GetActualSwapPostEffect() const { return swap_post_effect_actual_; }
 

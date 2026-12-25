@@ -24,6 +24,7 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/command_processor.h"
+#include "gpu/xenos/occlusion_query_ring.h"
 #include "gpu/xenos/d3d12/deferred_command_list.h"
 #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
 #include "gpu/xenos/d3d12/pipeline_cache.h"
@@ -247,6 +248,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
   void OnPrimaryBufferEnd() override;
+  /** Submits and polls the occlusion queries the title may be waiting for. */
+  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
                      u32 dword_count) override;
@@ -254,6 +257,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool IssueDraw(xenos::PrimitiveType primitive_type, u32 index_count, IndexBuffer* index_buffer,
                  bool major_mode_explicit) override;
   bool IssueCopy() override;
+  /** Makes the open occlusion query count as visible, as it misses the samples of the draw. */
+  void OnDrawSkipped() override;
 
  private:
   static constexpr u32 kQueueFrames = 3;
@@ -429,11 +434,14 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Reads the timestamps of the submissions after first_submission up to last_submission. */
   void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
 #endif
-  bool BeginGuestOcclusionQuery(u32 sample_count_address);
-  bool EndGuestOcclusionQuery(xenos::DepthSampleCounts* sample_counts);
-  void DisableHostOcclusionQueries();
-  u64 NormalizeOcclusionSamples(u64 samples) const;
-  void WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts, u64 samples);
+  /** Begins measuring the active guest occlusion query, if a host query is free. */
+  void BeginHostOcclusionQuery();
+  /** Ends the active host query, if any. The guest query then counts as visible if it goes on. */
+  void EndHostOcclusionQuery();
+  void FlushOcclusionQueryResolves();
+  /** Writes the results of the completed submissions to the guest. Never waits for the GPU. */
+  void DeliverCompletedOcclusionQueries();
+  void WriteGuestOcclusionResult(u32 sample_count_address, u64 samples);
 
   void WriteGammaRampSRV(bool is_pwl, D3D12_CPU_DESCRIPTOR_HANDLE handle) const;
 
@@ -633,11 +641,31 @@ class D3D12CommandProcessor : public CommandProcessor {
   Microsoft::WRL::ComPtr<ID3D12Resource> occlusion_query_readback_;
   u64* occlusion_query_readback_mapping_ = nullptr;
   bool occlusion_query_resources_available_ = false;
+  OcclusionQueryRing occlusion_query_ring_;
+  /**
+   * Xbox 360 Direct3D issues a query as two ZPASS_DONE events with different sample count addresses
+   * (begin and end), so the query is tracked by its host index, not by the guest address.
+   */
   struct ActiveOcclusionQuery {
-    u32 sample_count_address = 0;
+    u32 begin_address = 0;
     u32 host_index = UINT32_MAX;
+    /**
+     * False when the host query couldn't be kept (no free query, or the submission ended before the
+     * guest's end): reported as visible.
+     */
+    bool measurable = false;
     bool valid = false;
   } active_occlusion_query_;
+  PendingOcclusionResults occlusion_queries_pending_;
+  /**
+   * Ended queries whose results haven't been resolved into the readback buffer yet: one run of
+   * consecutive host indices. Resolving each query on its own makes the GPU wait for every query's
+   * draws to finish (hundreds of times a frame in Fable II), so the run is resolved with one
+   * ResolveQueryData when it breaks and before the submission ends. The results are only read once
+   * the submission has completed, so this doesn't delay them.
+   */
+  u32 occlusion_resolve_first_ = 0;
+  u32 occlusion_resolve_count_ = 0;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

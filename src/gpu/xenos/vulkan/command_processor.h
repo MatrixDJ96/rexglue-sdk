@@ -32,6 +32,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/shader_constant_overrides.h"
+#include "gpu/xenos/occlusion_query_ring.h"
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
@@ -299,6 +300,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
+  /** Submits and polls the occlusion queries the title may be waiting for. */
+  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
@@ -318,6 +321,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueDraw(xenos::PrimitiveType prim_type, u32 index_count, IndexBuffer* index_buffer_info,
                  bool major_mode_explicit) override;
   bool IssueCopy() override;
+  /** Makes the open occlusion query count as visible, as it misses the samples of the draw. */
+  void OnDrawSkipped() override;
 
  private:
   struct CommandBuffer {
@@ -535,7 +540,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void SplitPendingBarrier();
 
   void DestroyScratchBuffer();
-  bool InitializeOcclusionQueryResources();
+  void InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** Creates the timestamp query pool when perf.gpu_timing is set and the queue has timestamps. */
@@ -544,10 +549,18 @@ class VulkanCommandProcessor : public CommandProcessor {
   /** Reads the timestamps of the submissions after first_submission up to last_submission. */
   void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
 #endif
-  bool BeginGuestOcclusionQuery(u32 sample_count_address);
-  bool EndGuestOcclusionQuery(u32 sample_count_address);
-  void DisableHostOcclusionQueries();
-  u64 NormalizeOcclusionSamples(u64 samples) const;
+  /**
+   * Guest occlusion queries are measured inside render passes: takes a host query for the guest
+   * query that waits for its first draw. May end the render pass, as a new block of queries is
+   * reset outside of it.
+   *
+   * @return True when the caller must begin the query once in the render pass of the draw.
+   */
+  bool PrepareOcclusionQuery();
+  /** Ends the host query, if one is active. Runs before the end of its render pass. */
+  void EndHostOcclusionQuery();
+  /** Writes the results of the queries whose submissions have completed. */
+  void DeliverCompletedOcclusionQueries();
   void WriteGuestOcclusionResult(u32 sample_count_address, u64 samples);
   struct ReadbackBuffer {
     VkBuffer buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -815,17 +828,24 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool scratch_buffer_used_ = false;
 
   VkQueryPool occlusion_query_pool_ = VK_NULL_HANDLE;
-  VkBuffer occlusion_query_readback_buffer_ = VK_NULL_HANDLE;
-  VkDeviceMemory occlusion_query_readback_memory_ = VK_NULL_HANDLE;
-  u32 occlusion_query_readback_memory_type_ = UINT32_MAX;
-  VkDeviceSize occlusion_query_readback_memory_size_ = 0;
-  u8* occlusion_query_readback_mapping_ = nullptr;
-  bool occlusion_query_resources_available_ = false;
-  struct ActiveOcclusionQuery {
-    u32 sample_count_address = 0;
-    u32 host_index = UINT32_MAX;
-    bool valid = false;
-  } active_occlusion_query_;
+  OcclusionQueryRing occlusion_query_ring_;
+  enum class OcclusionQueryState : u8 {
+    /** No guest query is open. */
+    kNone,
+    /** Begun by the guest: the host query begins with the first draw, in its render pass. */
+    kWaitingForDraw,
+    /** The host query occlusion_query_index_ is active. */
+    kInRenderPass,
+    /**
+     * Can't be measured (a render pass ended after drawing, no free query): reported as visible.
+     */
+    kUnmeasurable,
+  };
+  OcclusionQueryState occlusion_query_state_ = OcclusionQueryState::kNone;
+  u32 occlusion_query_index_ = 0;
+  /** The begin record of the open guest query. */
+  u32 occlusion_query_begin_address_ = 0;
+  PendingOcclusionResults occlusion_queries_pending_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
   /**

@@ -198,14 +198,6 @@ void CommandProcessor::InitializeShaderStorage(
     [[maybe_unused]] const std::filesystem::path& cache_root, [[maybe_unused]] u32 title_id,
     [[maybe_unused]] bool blocking) {}
 
-bool CommandProcessor::AcquireOcclusionQueryIndex(u32& host_index_out) {
-  if (occlusion_query_cursor_ >= kMaxOcclusionQueries) {
-    occlusion_query_cursor_ = 0;
-  }
-  host_index_out = occlusion_query_cursor_++;
-  return true;
-}
-
 void CommandProcessor::InvalidateAllVertexBufferResidency() {
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
@@ -360,15 +352,15 @@ void CommandProcessor::WorkerThreadMain() {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
       const u64 idle_start = rex::Clock::GetHostTickCount();
 #endif
-      PrepareForWait();
       do {
+        PrepareForWait();
         const int wait_time_ms = 5;
         rex::platform::Wait(write_ptr_index_event_.get(), true,
                             std::chrono::milliseconds(wait_time_ms));
         write_ptr_index = write_ptr_index_.load();
+        ReturnFromWait();
       } while (worker_running_ && !HasPendingFns() &&
                (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index));
-      ReturnFromWait();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
       REX_PERF_ADD("cp_idle_us", HostMicrosecondsSince(idle_start));
 #endif
@@ -1471,6 +1463,9 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
     }
   }
 
+  if (!draw_succeeded) {
+    OnDrawSkipped();
+  }
   // Keep processing after a skipped draw, as ending the buffer early breaks the title more often.
   return true;
 }

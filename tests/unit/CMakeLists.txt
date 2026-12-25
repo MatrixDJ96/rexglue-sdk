@@ -63,6 +63,7 @@ add_executable(
   gpu/vulkan_constant_buffer_binding_test.cpp
   gpu/vulkan_shared_memory_descriptor_test.cpp
   gpu/vulkan_sampler_memo_test.cpp
+  gpu/vulkan_occlusion_query_ring_test.cpp
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/pipeline_storage_test.cpp
   gpu/render_target_cache_test.cpp
