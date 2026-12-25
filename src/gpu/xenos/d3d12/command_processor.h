@@ -592,6 +592,32 @@ class D3D12CommandProcessor : public CommandProcessor {
   Microsoft::WRL::ComPtr<ID3D12PipelineState> fxaa_pipeline_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> fxaa_extreme_pipeline_;
 
+  /**
+   * Swap colour grade (SetSwapColorGrade), in place after the gamma pass. Needs typed UAV loads of
+   * the destination format.
+   */
+  struct ColorGradeConstants {
+    u32 size[2];
+    f32 contrast;
+    f32 gamma;
+    f32 row_r[4];
+    f32 row_g[4];
+    f32 row_b[4];
+    f32 shadows[4];
+    f32 highlights[4];
+    f32 fade[4];
+  };
+  enum class ColorGradeRootParameter : u8 {
+    kConstants,
+    kDestination,
+
+    kCount,
+  };
+  Microsoft::WRL::ComPtr<ID3D12RootSignature> color_grade_root_signature_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> color_grade_pipeline_;
+  bool color_grade_guest_output_ok_ = false; /**< typed UAV load of the output format */
+  bool color_grade_fxaa_source_ok_ = false;  /**< ... and of the FXAA source format */
+
   struct ResolveDownscaleConstants {
     u32 scale_x;
     u32 scale_y;

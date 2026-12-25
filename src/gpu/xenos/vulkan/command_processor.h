@@ -469,6 +469,21 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 size[2];
     f32 size_inv[2];
   };
+  /**
+   * Swap colour grade (SetSwapColorGrade), in place after the gamma pass, compute presentation path
+   * only.
+   */
+  struct SwapColorGradeConstants {
+    u32 size[2];
+    f32 contrast;
+    f32 gamma;
+    f32 row_r[4];
+    f32 row_g[4];
+    f32 row_b[4];
+    f32 shadows[4];
+    f32 highlights[4];
+    f32 fade[4];
+  };
 
   /** Framebuffer for the current guest output image, with usage tracking. */
   struct SwapFramebuffer {
@@ -788,6 +803,10 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkPipeline swap_apply_gamma_compute_pwl_fxaa_luma_rb_swap_pipeline_ = VK_NULL_HANDLE;
   VkPipeline swap_fxaa_pipeline_ = VK_NULL_HANDLE;
   VkPipeline swap_fxaa_extreme_pipeline_ = VK_NULL_HANDLE;
+  VkPipelineLayout swap_color_grade_pipeline_layout_ = VK_NULL_HANDLE;
+  /** For the guest output image (rgb10_a2) and the FXAA source image (rgba16f). */
+  VkPipeline swap_color_grade_pipeline_ = VK_NULL_HANDLE;
+  VkPipeline swap_color_grade_fxaa_source_pipeline_ = VK_NULL_HANDLE;
   VkPipelineLayout resolve_downscale_pipeline_layout_ = VK_NULL_HANDLE;
   VkPipeline resolve_downscale_pipeline_ = VK_NULL_HANDLE;
   VkBuffer resolve_downscale_buffer_ = VK_NULL_HANDLE;

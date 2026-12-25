@@ -76,6 +76,14 @@ rex::gpu::FrameStats GraphicsSystem::GetFrameStats() const {
   return stats;
 }
 
+void GraphicsSystem::SetColorGrade(const SwapColorGrade& grade) {
+  SetSwapColorGrade(grade);
+}
+
+std::optional<SwapColorGrade> GraphicsSystem::GetColorGrade() const {
+  return GetSwapColorGrade();
+}
+
 void GraphicsSystem::State::CountFrame() {
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(stats_mutex);
