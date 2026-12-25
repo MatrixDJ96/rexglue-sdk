@@ -143,6 +143,8 @@ class VulkanPresenter final : public Presenter {
       const VulkanInstance::Extensions& instance_extensions);
   gpu::Surface::TypeFlags GetSupportedSurfaceTypes() const override;
 
+  [[nodiscard]] Result<FrameImage> CaptureGuestOutput() override;
+
   void AwaitUISubmissionCompletionFromUIThread(u64 submission_index) {
     ui_submission_tracker_.AwaitSubmissionCompletion(submission_index);
   }

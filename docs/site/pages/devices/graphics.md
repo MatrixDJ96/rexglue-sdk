@@ -96,6 +96,7 @@ flowchart TD
 
 `IGraphicsSystem::GetFrameStats` returns `frame_time_ms` and `fps` over the last second, and `frame_count` and `present_count` since launch. The frames are those that the game finished, also when `gpu.frame_limit` keeps some of them off the window. The presents include those that repeat a frame, so the change of `present_count` in one second is the host frame rate. A program that presents with its own renderer instead of a driver calls `IGraphicsSystem::ReportFrame` once per present, so these counts stay correct.
 
+`IGraphicsSystem::CaptureFrame` copies the latest frame of the game into a `FrameImage`, for a screenshot. The image has the size that the game rendered, without the scaling to the window and without the overlays. Call it from any thread. It waits for the host GPU. The call returns an error with the `null` driver, without a window and before the first frame.
 
 ## MMIO Block
 

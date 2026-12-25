@@ -62,6 +62,8 @@ struct FakeData {
   std::atomic<rex::u32> skipped_per_wait{0};
   std::atomic<rex::u32> new_frames{0};
   std::atomic<rex::u32> presents{0};
+  std::atomic<rex::u32> captures_begun{0};
+  std::atomic<rex::u32> captures_ended{0};
   std::atomic<rex::u32> ring_calls{0};
   std::atomic<rex::u32> write_back_calls{0};
   std::atomic<rex::u32> last_write_index{0};
@@ -89,6 +91,8 @@ struct FakeData {
     skipped_per_wait = 0;
     new_frames = 0;
     presents = 0;
+    captures_begun = 0;
+    captures_ended = 0;
     ring_calls = 0;
     write_back_calls = 0;
     last_write_index = 0;
@@ -141,6 +145,12 @@ class FakeDriver final : public rex::gpu::IXenosGraphicsDriver {
     g_fake.Log("end");
     ++g_fake.presents;
     return g_fake.reaches_window.load();
+  }
+  rex::Result<rex::gpu::FrameImage> CaptureFrame() override {
+    ++g_fake.captures_begun;
+    std::this_thread::sleep_for(20ms);
+    ++g_fake.captures_ended;
+    return rex::gpu::FrameImage{2, 1, {1, 2, 3, 255, 4, 5, 6, 255}};
   }
 
   void InitializeRingBuffer(rex::u32, rex::u32) override { ++g_fake.ring_calls; }
@@ -381,6 +391,36 @@ REX_TEST_CASE("frame stats leave out a present that never reached the window", "
   REQUIRE(WaitFor([] { return g_fake.presents.load() >= 5; }));
   CHECK(app.GetGraphics().GetFrameStats().present_count == 0);
   app.Shutdown();
+}
+
+REX_TEST_CASE("a frame capture reaches the driver and Stop waits for it", "[gpu]") {
+  GraphicsApp app("fake");
+  REQUIRE(app.StartApp());
+  rex::gpu::IGraphicsSystem& graphics = app.GetGraphics();
+  const auto image = graphics.CaptureFrame();
+  REQUIRE(image);
+  CHECK(image->width == 2);
+  CHECK(image->pixels.size() == 8);
+
+  std::thread capture([&graphics] { (void)graphics.CaptureFrame(); });
+  const bool started = WaitFor([] { return g_fake.captures_begun.load() == 2; });
+  app.Shutdown();
+  const rex::u32 ended = g_fake.captures_ended.load();
+  capture.join();
+  CHECK(started);
+  CHECK(ended == 2);
+}
+
+REX_TEST_CASE("a frame capture fails without a driver", "[gpu]") {
+  GraphicsApp app("none", false, {}, rex::GraphicsFamily::kNone);
+  REQUIRE(app.StartApp());
+  CHECK_FALSE(app.GetGraphics().CaptureFrame());
+  app.Shutdown();
+
+  PlainDriver plain;
+  const auto image = plain.CaptureFrame();
+  REQUIRE_FALSE(image);
+  CHECK(image.error().category == rex::ErrorCategory::kNotImplemented);
 }
 
 REX_TEST_CASE("an app that needs xenos refuses a graphics driver that is not xenos", "[gpu]") {

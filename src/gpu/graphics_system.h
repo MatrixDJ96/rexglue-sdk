@@ -40,6 +40,7 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   rex::gpu::FrameStats GetFrameStats() const override;
   void SetColorGrade(const SwapColorGrade& grade) override;
   std::optional<SwapColorGrade> GetColorGrade() const override;
+  [[nodiscard]] Result<FrameImage> CaptureFrame() override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,

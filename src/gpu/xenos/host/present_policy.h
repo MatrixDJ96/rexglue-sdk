@@ -128,6 +128,11 @@ inline bool TryParsePresentAspect(std::string_view aspect, u32& width_out, u32& 
   return true;
 }
 
+/** Rounds a 10 bit color channel to the nearest 8 bit value. */
+constexpr u8 ConvertUnorm10ToUnorm8(u32 value) {
+  return static_cast<u8>(((value & 0x3FF) * 255 + 511) / 1023);
+}
+
 /** A rectangle in surface pixels. */
 struct PresentRect {
   i32 x;

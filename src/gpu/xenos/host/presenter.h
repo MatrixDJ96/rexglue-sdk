@@ -28,8 +28,10 @@
 #include <vector>
 
 #include <rex/assert.h>
+#include <rex/gpu/frame_image.h>
 #include <rex/math.h>
 #include <rex/platform.h>
+#include <rex/result.h>
 #include <rex/types.h>
 #include "gpu/xenos/host/overlay.h"
 #include "gpu/xenos/host/presentation.h"
@@ -148,6 +150,18 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
       u32 frontbuffer_width, u32 frontbuffer_height, u32 display_aspect_ratio_x,
       u32 display_aspect_ratio_y,
       rex::MoveOnlyFunction<bool(GuestOutputRefreshContext& context)> refresher);
+
+  /**
+   * Copies the latest guest output, before scaling and overlays. The implementation must be
+   * callable from any thread, including from multiple at the same time, and it should acquire the
+   * latest guest output image via ConsumeGuestOutput.
+   *
+   * @return The image, or an error when there is no guest output or the host API cannot copy it.
+   */
+  [[nodiscard]] virtual Result<FrameImage> CaptureGuestOutput() {
+    return Err<FrameImage>(ErrorCategory::kNotImplemented,
+                           "the presenter cannot capture the guest output");
+  }
 
   void AddOverlayLayer(gpu::IOverlayLayer* layer, size_t z_order) override;
   void RemoveOverlayLayer(gpu::IOverlayLayer* layer) override;

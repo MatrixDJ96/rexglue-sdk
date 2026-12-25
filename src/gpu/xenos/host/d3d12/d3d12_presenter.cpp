@@ -66,6 +66,123 @@ gpu::Surface::TypeFlags D3D12Presenter::GetSupportedSurfaceTypes() const {
   return types;
 }
 
+Result<FrameImage> D3D12Presenter::CaptureGuestOutput() {
+  const auto fail = [](const char* message) {
+    return Err<FrameImage>(ErrorCategory::kPlatform, message);
+  };
+
+  Microsoft::WRL::ComPtr<ID3D12Resource> guest_output_resource;
+  {
+    u32 guest_output_mailbox_index;
+    std::unique_lock<std::mutex> guest_output_consumer_lock(
+        ConsumeGuestOutput(guest_output_mailbox_index, nullptr, nullptr));
+    if (guest_output_mailbox_index != UINT32_MAX) {
+      guest_output_resource = guest_output_resources_[guest_output_mailbox_index].second;
+    }
+    // Incremented the reference count of the guest output resource - safe to leave the consumer
+    // critical section now.
+  }
+  if (!guest_output_resource) {
+    return Err<FrameImage>(ErrorCategory::kNotFound, "the title has not finished a frame yet");
+  }
+
+  ID3D12Device* device = provider_.GetDevice();
+
+  D3D12_RESOURCE_DESC texture_desc = guest_output_resource->GetDesc();
+  D3D12_TEXTURE_COPY_LOCATION copy_dest;
+  UINT64 copy_dest_size;
+  device->GetCopyableFootprints(&texture_desc, 0, 1, 0, &copy_dest.PlacedFootprint, nullptr,
+                                nullptr, &copy_dest_size);
+
+  D3D12_RESOURCE_DESC buffer_desc;
+  objects::FillBufferResourceDesc(buffer_desc, copy_dest_size, D3D12_RESOURCE_FLAG_NONE);
+  Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+  // Create zeroed not to leak data in the row padding.
+  if (FAILED(device->CreateCommittedResource(
+          &objects::kHeapPropertiesReadback, D3D12_HEAP_FLAG_NONE, &buffer_desc,
+          D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer)))) {
+    return fail("the capture buffer could not be created");
+  }
+
+  {
+    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> command_allocator;
+    if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                              IID_PPV_ARGS(&command_allocator)))) {
+      return fail("the capture command allocator could not be created");
+    }
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> command_list;
+    if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, command_allocator.Get(),
+                                         nullptr, IID_PPV_ARGS(&command_list)))) {
+      return fail("the capture command list could not be created");
+    }
+
+    D3D12_RESOURCE_BARRIER barrier;
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+    barrier.Transition.pResource = guest_output_resource.Get();
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = kGuestOutputInternalState;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    command_list->ResourceBarrier(1, &barrier);
+    copy_dest.pResource = buffer.Get();
+    copy_dest.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    D3D12_TEXTURE_COPY_LOCATION copy_source;
+    copy_source.pResource = guest_output_resource.Get();
+    copy_source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    copy_source.SubresourceIndex = 0;
+    command_list->CopyTextureRegion(&copy_dest, 0, 0, 0, &copy_source, nullptr);
+    std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    command_list->ResourceBarrier(1, &barrier);
+    if (FAILED(command_list->Close())) {
+      return fail("the capture command list could not be recorded");
+    }
+
+    ID3D12CommandQueue* direct_queue = provider_.GetDirectQueue();
+
+    // Created after the objects referenced in the submission, so any return awaits the submitted
+    // work before releasing them. Nothing is submitted if the fence failed to initialize.
+    D3D12SubmissionTracker submission_tracker;
+    if (!submission_tracker.Initialize(device, direct_queue)) {
+      return fail("the capture fence could not be created");
+    }
+    ID3D12CommandList* execute_command_list = command_list.Get();
+    direct_queue->ExecuteCommandLists(1, &execute_command_list);
+    if (!submission_tracker.NextSubmission()) {
+      return fail("the capture could not be submitted");
+    }
+    if (!submission_tracker.AwaitAllSubmissionsCompletion()) {
+      return fail("the capture did not complete");
+    }
+  }
+
+  D3D12_RANGE read_range;
+  read_range.Begin = static_cast<SIZE_T>(copy_dest.PlacedFootprint.Offset);
+  read_range.End = static_cast<SIZE_T>(copy_dest_size);
+  // Unmapping will be done implicitly when the buffer goes out of scope and gets destroyed.
+  void* mapping;
+  if (FAILED(buffer->Map(0, &read_range, &mapping))) {
+    return fail("the capture buffer could not be mapped");
+  }
+
+  FrameImage image;
+  image.width = static_cast<u32>(texture_desc.Width);
+  image.height = static_cast<u32>(texture_desc.Height);
+  image.pixels.resize(4 * static_cast<size_t>(image.width) * image.height);
+  u8* pixel = image.pixels.data();
+  for (u32 y = 0; y < image.height; ++y) {
+    const u32* source_row = reinterpret_cast<const u32*>(
+        static_cast<const u8*>(mapping) + copy_dest.PlacedFootprint.Offset +
+        static_cast<size_t>(copy_dest.PlacedFootprint.Footprint.RowPitch) * y);
+    for (u32 x = 0; x < image.width; ++x, pixel += 4) {
+      pixel[0] = ConvertUnorm10ToUnorm8(source_row[x]);
+      pixel[1] = ConvertUnorm10ToUnorm8(source_row[x] >> 10);
+      pixel[2] = ConvertUnorm10ToUnorm8(source_row[x] >> 20);
+      pixel[3] = 0xFF;
+    }
+  }
+  return image;
+}
+
 Presenter::SurfacePaintConnectResult
 D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& new_surface,
                                                                 u32 new_surface_width,
