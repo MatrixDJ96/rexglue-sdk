@@ -31,6 +31,10 @@ class DeferredCommandBuffer {
                         size_t initial_size_bytes = size_t{1024} * 1024);
 
   void Reset();
+  /** @return Whether no commands are recorded. */
+  bool IsEmpty() const { return !command_stream_.Size(); }
+  /** Exchanges the recorded commands with another buffer of the same command processor. */
+  void Swap(DeferredCommandBuffer& other) { std::swap(command_stream_, other.command_stream_); }
   void Execute(VkCommandBuffer command_buffer);
 
   // render_pass_begin->pNext must be null.
