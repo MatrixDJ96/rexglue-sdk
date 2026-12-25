@@ -57,10 +57,13 @@ class VulkanSharedMemory : public SharedMemory {
   bool AllocateSparseHostGPUMemoryRange(u32 offset_allocations, u32 length_allocations) override;
 
   bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) override;
+  void RangeAccessedByGpu(u32 start, u32 length) override;
 
  private:
   void GetUsageMasks(Usage usage, VkPipelineStageFlags& stage_mask,
                      VkAccessFlags& access_mask) const;
+  /** Stages and accesses of every usage, including writes. */
+  void GetAllUsagesMasks(VkPipelineStageFlags& stage_mask, VkAccessFlags& access_mask) const;
 
   VulkanCommandProcessor& command_processor_;
   VkPipelineStageFlags guest_shader_pipeline_stages_;
@@ -75,6 +78,16 @@ class VulkanSharedMemory : public SharedMemory {
 
   std::unique_ptr<gpu::vulkan::VulkanUploadBufferPool> upload_buffer_pool_;
   std::vector<VkBufferCopy> upload_regions_;
+
+  /** Whether gpu.vulkan.shared_memory_upload_first was set at initialization. */
+  bool upload_first_ = false;
+  /**
+   * Pages requested or written by the GPU in the current submission. Pages not in it are uploaded
+   * in the command processor's upload command buffer, executed before the rest of the submission,
+   * without ending the render pass.
+   */
+  std::vector<u64> submission_accessed_pages_;
+  bool upload_first_used_ = false;
 };
 
 }  // namespace rex::gpu::vulkan

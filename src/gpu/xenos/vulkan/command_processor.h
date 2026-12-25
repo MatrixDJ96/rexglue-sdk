@@ -154,6 +154,12 @@ class VulkanCommandProcessor : public CommandProcessor {
     return deferred_command_buffer_;
   }
 
+  /** Executed before GetDeferredCommandBuffer() in the same submission. */
+  DeferredCommandBuffer& GetUploadCommandBuffer() {
+    REX_ASSERT(submission_open_);
+    return upload_command_buffer_;
+  }
+
   bool IsSubmissionOpen() const { return submission_open_; }
   u64 GetCurrentSubmission() const {
     return submission_completed_ + static_cast<u64>(submissions_in_flight_fences_.size()) + 1;
@@ -309,6 +315,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   struct CommandBuffer {
     VkCommandPool pool;
     VkCommandBuffer buffer;
+    /** Uploads, submitted before `buffer` (allocated from the same pool). */
+    VkCommandBuffer upload_buffer;
   };
 
   /**
@@ -332,6 +340,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   /** A part of a submission for the worker. */
   struct SubmitJob {
     std::unique_ptr<DeferredCommandBuffer> deferred;
+    /**
+     * Executed before `deferred`, in its own command buffer of the same submission (uploads may be
+     * added until the end of the submission, so only the last part has it).
+     */
+    std::unique_ptr<DeferredCommandBuffer> upload;
     HostSubmission submission;
     bool is_begin = false;
     bool is_end = false;
@@ -478,7 +491,17 @@ class VulkanCommandProcessor : public CommandProcessor {
   /** Resets the pool of a command buffer and begins recording it. */
   bool BeginHostCommandBuffer(const HostSubmission& submission) const;
   bool EndHostCommandBuffer(const HostSubmission& submission) const;
-  VkResult SubmitHostSubmission(const HostSubmission& submission, bool with_commands) const;
+  /**
+   * Submits a command buffer with its fence and semaphores.
+   *
+   * @param with_commands False to only signal the fence, after recording failed.
+   * @param with_uploads Whether to submit the upload command buffer first.
+   */
+  VkResult SubmitHostSubmission(const HostSubmission& submission, bool with_commands,
+                                bool with_uploads) const;
+  /** Records the uploads. The pool must have been reset for the submission. */
+  bool RecordUploadCommandBuffer(const HostSubmission& submission,
+                                 DeferredCommandBuffer& uploads) const;
   /**
    * Publishes the recorded commands of the open submission, waking the worker, if enough has
    * accumulated. Called between draws, when all recorded commands are complete.
@@ -610,6 +633,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<CommandBuffer> command_buffers_writable_;
   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
   DeferredCommandBuffer deferred_command_buffer_;
+  DeferredCommandBuffer upload_command_buffer_;
+
   /** The command buffer of the open submission, once one is acquired. */
   HostSubmission host_submission_;
   /** Whether the worker has received a part of the open submission. */

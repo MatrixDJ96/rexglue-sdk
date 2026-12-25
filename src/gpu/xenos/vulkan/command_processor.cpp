@@ -568,6 +568,7 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
                                                IGuestInterrupts& interrupts)
     : CommandProcessor(graphics_system, info, memory, watch, interrupts),
       deferred_command_buffer_(*this),
+      upload_command_buffer_(*this, size_t{64} * 1024),
       transient_descriptor_allocator_uniform_buffer_(
           static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
               ->GetVulkanDevice(),
@@ -1937,6 +1938,7 @@ void VulkanCommandProcessor::ShutdownContext() {
   sparse_memory_binds_.clear();
 
   deferred_command_buffer_.Reset();
+  upload_command_buffer_.Reset();
   if (host_submission_.command_buffer.pool != VK_NULL_HANDLE) {
     dfn.vkDestroyCommandPool(device, host_submission_.command_buffer.pool, nullptr);
   }
@@ -5039,6 +5041,11 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
     deferred_command_buffer_.Reset();
+    upload_command_buffer_.Reset();
+    if (GetVulkanSettings().shared_memory_upload_first.Get()) {
+      // The shared memory must know every page that the commands of this submission use.
+      InvalidateAllVertexBufferResidency();
+    }
 
     dynamic_viewport_update_needed_ = true;
     dynamic_scissor_update_needed_ = true;
@@ -5170,13 +5177,16 @@ bool VulkanCommandProcessor::AcquireSubmissionCommandBuffer() {
     command_buffer_allocate_info.pNext = nullptr;
     command_buffer_allocate_info.commandPool = command_buffer.pool;
     command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    command_buffer_allocate_info.commandBufferCount = 1;
-    if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info,
-                                     &command_buffer.buffer) != VK_SUCCESS) {
+    VkCommandBuffer buffers[2];
+    command_buffer_allocate_info.commandBufferCount = static_cast<u32>(std::size(buffers));
+    if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info, buffers) !=
+        VK_SUCCESS) {
       REXGPU_ERROR("Failed to allocate Vulkan command buffers");
       dfn.vkDestroyCommandPool(device, command_buffer.pool, nullptr);
       return false;
     }
+    command_buffer.buffer = buffers[0];
+    command_buffer.upload_buffer = buffers[1];
     host_submission_.command_buffer = command_buffer;
   }
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -5227,8 +5237,27 @@ bool VulkanCommandProcessor::EndHostCommandBuffer(const HostSubmission& submissi
   return true;
 }
 
+bool VulkanCommandProcessor::RecordUploadCommandBuffer(const HostSubmission& submission,
+                                                       DeferredCommandBuffer& uploads) const {
+  const gpu::vulkan::VulkanDevice::Functions& dfn = GetVulkanDevice()->GetFunctions();
+  const VkCommandBuffer upload_buffer = submission.command_buffer.upload_buffer;
+  VkCommandBufferBeginInfo command_buffer_begin_info;
+  command_buffer_begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  command_buffer_begin_info.pNext = nullptr;
+  command_buffer_begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  command_buffer_begin_info.pInheritanceInfo = nullptr;
+  if (dfn.vkBeginCommandBuffer(upload_buffer, &command_buffer_begin_info) != VK_SUCCESS) {
+    REXGPU_FAIL(false, "Failed to begin a Vulkan upload command buffer");
+  }
+  uploads.Execute(upload_buffer);
+  if (dfn.vkEndCommandBuffer(upload_buffer) != VK_SUCCESS) {
+    REXGPU_FAIL(false, "Failed to end a Vulkan upload command buffer");
+  }
+  return true;
+}
+
 VkResult VulkanCommandProcessor::SubmitHostSubmission(const HostSubmission& submission,
-                                                      bool with_commands) const {
+                                                      bool with_commands, bool with_uploads) const {
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   VkSubmitInfo submit_info;
   submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -5236,8 +5265,17 @@ VkResult VulkanCommandProcessor::SubmitHostSubmission(const HostSubmission& subm
   submit_info.waitSemaphoreCount = static_cast<u32>(submission.wait_semaphores.size());
   submit_info.pWaitSemaphores = submission.wait_semaphores.data();
   submit_info.pWaitDstStageMask = submission.wait_stage_masks.data();
-  submit_info.commandBufferCount = with_commands ? 1 : 0;
-  submit_info.pCommandBuffers = &submission.command_buffer.buffer;
+  VkCommandBuffer command_buffers[2];
+  u32 command_buffer_count = 0;
+  if (with_commands) {
+    if (with_uploads) {
+      // The uploads come first in submission order.
+      command_buffers[command_buffer_count++] = submission.command_buffer.upload_buffer;
+    }
+    command_buffers[command_buffer_count++] = submission.command_buffer.buffer;
+  }
+  submit_info.commandBufferCount = command_buffer_count;
+  submit_info.pCommandBuffers = command_buffers;
   submit_info.signalSemaphoreCount = 0;
   submit_info.pSignalSemaphores = nullptr;
   VkResult submit_result;
@@ -5274,6 +5312,10 @@ void VulkanCommandProcessor::PushSubmitJob(bool is_end) {
     job.deferred = std::make_unique<DeferredCommandBuffer>(*this, size_t{64} * 1024);
   }
   job.deferred->Swap(deferred_command_buffer_);
+  if (is_end && !upload_command_buffer_.IsEmpty()) {
+    job.upload = std::make_unique<DeferredCommandBuffer>(*this, size_t{64} * 1024);
+    job.upload->Swap(upload_command_buffer_);
+  }
   job.submission = host_submission_;
   job.is_begin = !host_submission_begun_;
   job.is_end = is_end;
@@ -5295,8 +5337,12 @@ void VulkanCommandProcessor::ProcessSubmitJob(SubmitJob& job) {
   if (!job.is_end) {
     return;
   }
-  host_recording_ok_ = host_recording_ok_ && EndHostCommandBuffer(job.submission);
-  if (SubmitHostSubmission(job.submission, host_recording_ok_) != VK_SUCCESS) {
+  host_recording_ok_ = host_recording_ok_ && EndHostCommandBuffer(job.submission) &&
+                       (!job.upload || RecordUploadCommandBuffer(job.submission, *job.upload));
+  // On a failure above, still submit (without the commands) so the fence and the wait semaphores
+  // are consumed and nothing waits forever.
+  if (SubmitHostSubmission(job.submission, host_recording_ok_, job.upload != nullptr) !=
+      VK_SUCCESS) {
     // Without the submission the fence would never be signaled; treat it like a lost device so
     // nothing waits on it forever.
     submit_device_lost_ = true;
@@ -5449,7 +5495,11 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       if (!EndHostCommandBuffer(host_submission_)) {
         return false;
       }
-      const VkResult submit_result = SubmitHostSubmission(host_submission_, true);
+      const bool with_uploads = !upload_command_buffer_.IsEmpty();
+      if (with_uploads && !RecordUploadCommandBuffer(host_submission_, upload_command_buffer_)) {
+        return false;
+      }
+      const VkResult submit_result = SubmitHostSubmission(host_submission_, true, with_uploads);
       if (submit_result != VK_SUCCESS) {
         if (submit_result == VK_ERROR_DEVICE_LOST && !device_lost_) {
           device_lost_ = true;

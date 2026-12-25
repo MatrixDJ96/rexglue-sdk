@@ -275,6 +275,7 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
   FireWatches(page_first, page_last, true);
 
   MarkRangeValid(start, length, true);
+  RangeAccessedByGpu(start, length);
 }
 
 bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const {
@@ -426,6 +427,11 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     }
   }
   if (all_valid) {
+    for (size_t i = 0; i < count; ++i) {
+      if (ranges[i].second) {
+        RangeAccessedByGpu(ranges[i].first, ranges[i].second);
+      }
+    }
     return true;
   }
 
@@ -542,7 +548,13 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
   REX_PERF_ADD("shared_memory_upload_ranges", static_cast<i64>(upload_ranges_.size()));
 #endif
 
-  return UploadRanges(upload_ranges_);
+  if (!upload_ranges_.empty() && !UploadRanges(upload_ranges_)) {
+    return false;
+  }
+  for (size_t i = 0; i < merged_count; ++i) {
+    RangeAccessedByGpu(merged[i].first, merged[i].second);
+  }
+  return true;
 }
 
 bool SharedMemory::RequestRange(u32 start, u32 length) {
@@ -559,6 +571,7 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
     return false;
   }
   if (AreAllPagesValidUnlocked(start, length)) {
+    RangeAccessedByGpu(start, length);
     return true;
   }
   const std::pair<u32, u32> range(start, length);

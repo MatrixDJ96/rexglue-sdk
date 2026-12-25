@@ -175,6 +175,12 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   virtual bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) = 0;
 
+  /**
+   * Called after a range has been requested for GPU access (and uploaded if
+   * needed) or written by the GPU.
+   */
+  virtual void RangeAccessedByGpu([[maybe_unused]] u32 start, [[maybe_unused]] u32 length) {}
+
  private:
   IPhysicalMemory& physical_memory_;
   IPhysicalWriteWatch& write_watch_;
