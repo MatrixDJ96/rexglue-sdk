@@ -38,6 +38,7 @@ set(REXGPU_XENOS_VULKAN_SOURCES
     vulkan/vulkan_xenos_graphics_driver.cpp
     vulkan/vulkan_xenos_provider.cpp
     vulkan/deferred_command_buffer.cpp
+    vulkan/direct_resolve_glsl.cpp
     vulkan/command_processor.cpp
     vulkan/pipeline_cache.cpp
     vulkan/primitive_processor.cpp

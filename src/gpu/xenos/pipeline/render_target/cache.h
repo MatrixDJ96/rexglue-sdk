@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -509,6 +510,22 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                                             std::vector<Transfer>& depth_transfers_out,
                                             RenderTarget*& color_render_target_out,
                                             std::vector<Transfer>& color_transfers_out);
+
+  /** The host render target that holds the whole source area of a resolve. */
+  struct ResolveSource {
+    RenderTarget* render_target;
+    /** The top left corner of the area in the render target, in pixels. */
+    u32 x;
+    u32 y;
+  };
+  /**
+   * Finds the render target to copy a resolve from without going through EDRAM. One render target
+   * must own the whole source area, with the layout and the format the resolve assumes.
+   *
+   * @return The source, or nullopt when there is none or the resolution is scaled.
+   */
+  std::optional<ResolveSource> FindResolveSource(
+      const draw_state::ResolveRequest& resolve_info) const;
 
   virtual void RequestPixelShaderInterlockBarrier() {}
 

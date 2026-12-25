@@ -88,6 +88,21 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   void UnwatchMemoryRange(const ScopeGuard& lock, WatchHandle handle);
 
   /**
+   * Fires (and so cancels) the watches of the range as a write by the GPU
+   * would, without changing what the buffer holds or which pages are valid:
+   * for when the data went somewhere else than the buffer.
+   */
+  void InvalidateWatchesInRange(u32 start, u32 length);
+  /**
+   * Calls the function for every watched range overlapping the memory range
+   * (possibly more than once for one watch), within the watch lock. Don't watch
+   * or unwatch ranges from it.
+   */
+  void ForEachWatchedRange(u32 start, u32 length,
+                           const std::function<void(WatchCallback callback, void* context,
+                                                    void* data, u64 argument)>& function) const;
+
+  /**
    * Uploads new data for ranges that changed and makes the host GPU memory backing them resident.
    * Takes no lock when every page is valid.
    *

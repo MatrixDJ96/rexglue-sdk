@@ -180,6 +180,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
       : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                      draw_resolution_scale_y) {}
 
+  using TextureCache::DirectResolveTarget;
+  using TextureCache::FinishDirectResolve;
+  using TextureCache::GetDirectResolveTargets;
   using TextureCache::GetTextureKeyFromFetchConstant;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
@@ -192,6 +195,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   /** False stops binding_masks from growing, for benchmarks. */
   bool record_binding_masks = true;
   bool scaled_resolve_supported = false;
+  bool direct_resolve_supported = false;
   /** Calls of CreateTexture, failed ones included. */
   rex::u32 creates = 0;
   /** True makes CreateTexture fail. */
@@ -215,6 +219,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
 
   bool IsScaledResolveSupportedForFormat(TextureKey) const override {
     return scaled_resolve_supported;
+  }
+  bool IsDirectResolveFormat(rex::xenos::TextureFormat format) const override {
+    return direct_resolve_supported && format == rex::xenos::TextureFormat::k_8_8_8_8;
   }
   rex::u32 GetHostFormatSwizzle(TextureKey) const override {
     return rex::xenos::REXGPU_SWIZZLE_RGBA;

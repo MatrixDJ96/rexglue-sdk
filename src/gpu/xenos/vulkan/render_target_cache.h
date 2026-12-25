@@ -22,11 +22,13 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
 
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
 #include <rex/xenos/format.h>
@@ -103,11 +105,13 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    *
    * @param written_address_out Receives the written address, 0 when nothing was written.
    * @param written_length_out Receives the written length, 0 when nothing was written.
+   * @param memory_copy_required The resolved data is going to be read back from the shared memory
+   * buffer, so a direct resolve to textures can't replace the copy to memory.
    * @return True on success.
    */
   bool Resolve(IPhysicalMemory& memory, VulkanSharedMemory& shared_memory,
-               VulkanTextureCache& texture_cache, u32& written_address_out,
-               u32& written_length_out);
+               VulkanTextureCache& texture_cache, u32& written_address_out, u32& written_length_out,
+               bool memory_copy_required = true);
 
   bool Update(bool is_rasterization_done, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
               u32 normalized_color_mask, const Shader& vertex_shader) override;
@@ -806,6 +810,67 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @return True on success.
    */
   bool DumpRenderTargets(u32 dump_base, u32 dump_row_length_used, u32 dump_rows, u32 dump_pitch);
+
+  /**
+   * Direct resolve: a copy of one host render target's rectangle straight into the host textures
+   * that hold this data.
+   */
+  struct DirectResolve {
+    ResolveSource source;
+    u32 width;
+    u32 height;
+    DeferredCommandBuffer::ImageCopyMode copy_mode = DeferredCommandBuffer::ImageCopyMode::kCopy;
+    /** Converted by a compute shader into a scratch image, then copied. */
+    bool is_converted = false;
+    /** Host samples to average, the second is < 0 for one sample. */
+    i32 samples[2] = {0, -1};
+    /**
+     * No other texture currently holds data loaded from the destination memory, so the copy to
+     * memory may be skipped.
+     */
+    bool only_dependents = false;
+  };
+  /**
+   * Selects the textures of a resolve in the texture cache when it can be copied to them.
+   *
+   * @return How to copy it, or nullopt when it must go through memory.
+   */
+  std::optional<DirectResolve> PrepareDirectResolve(const draw_state::ResolveRequest& resolve_info,
+                                                    VulkanTextureCache& texture_cache);
+  void PerformDirectResolve(const draw_state::ResolveRequest& resolve_info,
+                            const DirectResolve& direct_resolve, VulkanTextureCache& texture_cache,
+                            bool is_memory_written);
+  /**
+   * resolve_direct_hdr_depth: a compute shader converts the render target the way the path through
+   * EDRAM and memory would (2:10:10:10 float samples quantized to 7e3 and averaged; depth encoded
+   * as 20e4 and decoded again) into a scratch image, which the texture cache copies into the
+   * textures. Everything it needs is created on first use.
+   */
+  bool EnsureDirectConvert(bool is_depth, bool is_multisampled);
+  /**
+   * Records the conversion. Leaves the scratch image in the transfer source layout, its barrier
+   * pending.
+   */
+  void RunDirectConvert(const DirectResolve& direct_resolve);
+  void DestroyDirectConvertResources();
+
+  static constexpr u32 kDirectConvertImageSize = 1280;
+  struct DirectConvert {
+    VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+    std::array<VkPipeline, 2> pipelines{}; /**< Single sampled, multisampled. */
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
+    VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
+    bool image_used = false;
+    bool failed = false;
+  };
+  /** For color [0] and depth [1] render targets. */
+  std::array<DirectConvert, 2> direct_convert_;
+  VkDescriptorSetLayout direct_convert_storage_layout_ = VK_NULL_HANDLE;
+  /** gpu.xenos.resolve_direct_to_texture at initialization, 0 when it cannot be used. */
+  i32 resolve_direct_to_texture_ = 0;
 
   bool gamma_render_target_as_unorm16_ = false;
 

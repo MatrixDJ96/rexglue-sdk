@@ -801,6 +801,67 @@ void RenderTargetCache::GetResolveCopyDispatchesToDump(
   }
 }
 
+std::optional<RenderTargetCache::ResolveSource> RenderTargetCache::FindResolveSource(
+    const draw_state::ResolveRequest& resolve_info) const {
+  if (GetPath() != Path::kHostRenderTargets || IsDrawResolutionScaled()) {
+    return std::nullopt;
+  }
+  u32 span_base, span_row_length, span_rows, span_pitch;
+  resolve_info.GetCopyEDRAMTileSpan(span_base, span_row_length, span_rows, span_pitch);
+  if (span_row_length > span_pitch) {
+    return std::nullopt;
+  }
+  std::vector<ResolveCopyDumpRectangle> rectangles;
+  GetResolveCopyRectanglesToDump(span_base, span_row_length, span_rows, span_pitch, rectangles);
+  // One render target must own the whole source area, with the layout the
+  // resolve assumes.
+  if (rectangles.size() != 1) {
+    return std::nullopt;
+  }
+  const ResolveCopyDumpRectangle& rectangle = rectangles.front();
+  if (rectangle.row_first || rectangle.rows != span_rows || rectangle.row_first_start ||
+      rectangle.row_last_end != span_row_length) {
+    return std::nullopt;
+  }
+
+  const bool is_depth = resolve_info.IsCopyingDepth();
+  const draw_state::ResolveEDRAMLayout edram_info =
+      is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
+  const u32 resource_format =
+      is_depth ? edram_info.format
+               : static_cast<u32>(GetColorResourceFormat(
+                     static_cast<xenos::ColorRenderTargetFormat>(edram_info.format)));
+  const RenderTargetKey key = rectangle.render_target->GetKey();
+  if (key.is_depth != static_cast<u32>(is_depth) || key.resource_format != resource_format ||
+      key.msaa_samples != edram_info.msaa_samples ||
+      key.GetPitchTiles() != edram_info.pitch_tiles || edram_info.base_tiles < key.base_tiles) {
+    return std::nullopt;
+  }
+
+  const u32 tile_offset = edram_info.base_tiles - key.base_tiles;
+  const u32 tile_width = xenos::kEDRAMTileWidthSamples >>
+                         (static_cast<u32>(key.Is64bpp()) +
+                          static_cast<u32>(key.msaa_samples >= xenos::MSAASamples::k4X));
+  const u32 tile_height = xenos::kEDRAMTileHeightSamples >>
+                          static_cast<u32>(key.msaa_samples >= xenos::MSAASamples::k2X);
+  const ResolveSource source{
+      rectangle.render_target,
+      (tile_offset % edram_info.pitch_tiles) * tile_width +
+          (static_cast<u32>(resolve_info.coordinate_info.edram_offset_x_div_8)
+           << xenos::kResolveAlignmentPixelsLog2),
+      (tile_offset / edram_info.pitch_tiles) * tile_height +
+          (static_cast<u32>(resolve_info.coordinate_info.edram_offset_y_div_8)
+           << xenos::kResolveAlignmentPixelsLog2)};
+  const u32 width = static_cast<u32>(resolve_info.coordinate_info.width_div_8)
+                    << xenos::kResolveAlignmentPixelsLog2;
+  const u32 height = resolve_info.height_div_8 << xenos::kResolveAlignmentPixelsLog2;
+  if (source.x + width > key.GetWidth() ||
+      source.y + height > GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples)) {
+    return std::nullopt;
+  }
+  return source;
+}
+
 bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     const draw_state::ResolveRequest& resolve_info, Transfer::Rectangle& clear_rectangle_out,
     RenderTarget*& depth_render_target_out, std::vector<Transfer>& depth_transfers_out,

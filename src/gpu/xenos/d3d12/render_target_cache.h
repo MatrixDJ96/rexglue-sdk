@@ -18,6 +18,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -86,9 +87,13 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    * @param texture_cache Texture cache to invalidate over the written range.
    * @param written_address_out Receives the start of the written range.
    * @param written_length_out Receives the length of the written range.
+   * @param memory_copy_required The resolved data is going to be read back from the shared memory
+   *                             buffer, so a direct resolve to textures can't replace the copy to
+   *                             memory.
    */
   bool Resolve(IPhysicalMemory& memory, D3D12SharedMemory& shared_memory,
-               D3D12TextureCache& texture_cache, u32& written_address_out, u32& written_length_out);
+               D3D12TextureCache& texture_cache, u32& written_address_out, u32& written_length_out,
+               bool memory_copy_required = true);
 
   bool IsGammaRenderTargetAsUnorm16() const { return gamma_render_target_as_unorm16_; }
 
@@ -568,6 +573,62 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
       return rectangle.row_first_start < other_rectangle.row_first_start;
     }
   };
+
+  /**
+   * Direct resolve: a copy of one host render target's rectangle straight into the host textures
+   * that hold this data.
+   */
+  struct DirectResolve {
+    ResolveSource source;
+    u32 width;
+    u32 height;
+    /** Not DXGI_FORMAT_UNKNOWN if the samples are averaged by a resolve. */
+    DXGI_FORMAT resolve_format = DXGI_FORMAT_UNKNOWN;
+    /** Converted by a compute shader into a scratch texture, then copied. */
+    bool is_converted = false;
+    /** Host samples to average, the second is < 0 for one sample. */
+    i32 samples[2] = {0, -1};
+    /**
+     * No other texture currently holds data loaded from the destination memory, so the copy to
+     * memory may be skipped.
+     */
+    bool only_dependents = false;
+  };
+  /**
+   * Selects the textures of a resolve in the texture cache when it can be copied to them.
+   *
+   * @return How to copy it, or nullopt when it must go through memory.
+   */
+  std::optional<DirectResolve> PrepareDirectResolve(const draw_state::ResolveRequest& resolve_info,
+                                                    D3D12TextureCache& texture_cache);
+  void PerformDirectResolve(const draw_state::ResolveRequest& resolve_info,
+                            const DirectResolve& direct_resolve, D3D12TextureCache& texture_cache,
+                            bool is_memory_written);
+  /**
+   * resolve_direct_hdr_depth: a compute shader converts the render target the way the path through
+   * EDRAM and memory would (2:10:10:10 float samples quantized to 7e3 and averaged; depth encoded
+   * as 20e4 and decoded again) into a scratch texture, which the texture cache copies into the
+   * textures. Everything it needs is created on first use.
+   */
+  bool EnsureDirectConvert(bool is_depth, bool is_multisampled);
+  /**
+   * Records the conversion.
+   *
+   * @return The scratch texture (in the copy source state, its barrier pushed), or null if no
+   *         descriptors could be obtained.
+   */
+  ID3D12Resource* RunDirectConvert(const DirectResolve& direct_resolve);
+
+  static constexpr u32 kDirectConvertTextureSize = 1280;
+  struct DirectConvert {
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> pipelines[2]; /**< Single sampled, multisampled. */
+    Microsoft::WRL::ComPtr<ID3D12Resource> texture;
+    D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    bool failed = false;
+  };
+  Microsoft::WRL::ComPtr<ID3D12RootSignature> direct_convert_root_signature_;
+  /** For color [0] and depth [1] render targets. */
+  std::array<DirectConvert, 2> direct_convert_;
 
   struct DirectResolvePushConstants {
     draw_state::ResolveCopyShaderConstants resolve;

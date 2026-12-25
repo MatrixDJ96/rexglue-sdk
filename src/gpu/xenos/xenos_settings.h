@@ -179,6 +179,28 @@ class XenosSettings : public SettingOwner {
               "Use full range for SNORM16 render targets");
   REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
+  REX_SETTING(i32, resolve_direct_to_texture, 0,
+              "Copy resolves of 8888 and 2:10:10:10 color render targets straight into the host "
+              "textures that hold the resolved picture, instead of reloading those textures from "
+              "guest memory: 0 = off, 1 = single-sampled render targets only, 2 = also averaged "
+              "multisampled 8888 ones (may differ from the normal path by one rounding step). "
+              "Not used with resolution scaling",
+              Range{0, 2}, kRequiresRestart);
+  REX_SETTING(bool, resolve_direct_mip_chains, false,
+              "With resolve_direct_to_texture, also write resolves directly into the mip levels "
+              "of textures that have several (Fable II renders a 256x256 texture with three "
+              "smaller levels for each character in view, every frame)");
+  REX_SETTING(i32, resolve_direct_skip_memory, 0,
+              "With resolve_direct_to_texture, whether a resolve written directly to textures is "
+              "still copied to guest memory: 0 = always, 1 = not when no other texture currently "
+              "holds data from that memory, 2 = never (other textures made from that memory in "
+              "another format become outdated, and would reload what the memory held before)",
+              Range{0, 2});
+  REX_SETTING(bool, resolve_direct_hdr_depth, false,
+              "With resolve_direct_to_texture, also resolve 2:10:10:10 float color (Fable II's "
+              "HDR scene, both tiles) and float24 depth straight into the textures made of the "
+              "destination, through a compute shader that converts them as the path through "
+              "memory does");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
 
  protected:

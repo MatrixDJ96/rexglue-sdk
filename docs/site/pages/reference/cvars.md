@@ -267,6 +267,10 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.gamma_render_target_as_unorm16` | `bool` | `true` |  | Use R16G16B16A16_UNORM for gamma render targets. |
 | `gpu.xenos.snorm16_render_target_full_range` | `bool` | `true` |  | Use the full range for SNORM16 render targets. |
 | `gpu.xenos.direct_host_resolve` | `bool` | `true` |  | Resolve from host render targets to shared memory when possible. |
+| `gpu.xenos.resolve_direct_to_texture` | `i32` | `0` | requires restart | Copy resolves of 8888 and 2:10:10:10 render targets straight to the host textures made of their destination, instead of loading those from memory. When 0, off. When 1, for single sampled render targets. When 2, also for averaged 8888 ones. Not used with resolution scaling. 0 to 2. |
+| `gpu.xenos.resolve_direct_mip_chains` | `bool` | `false` |  | With `resolve_direct_to_texture`, also copy to single levels of textures with mips. |
+| `gpu.xenos.resolve_direct_skip_memory` | `i32` | `0` |  | Whether a resolve copied to textures is still written to memory. When 0, always. When 1, not if no other texture holds current data of that memory. When 2, never. Without the write, anything else that reads the memory gets old data. 0 to 2. |
+| `gpu.xenos.resolve_direct_hdr_depth` | `bool` | `false` |  | With `resolve_direct_to_texture`, also copy 2:10:10:10 float color and float24 depth, converted like the path through memory does. |
 | `gpu.xenos.texture_3d_to_2d` | `bool` | `true` |  | Sample 3D textures as 2D textures. |
 
 ### gpu.vulkan

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include <rex/hash.h>
@@ -141,6 +142,22 @@ class VulkanTextureCache final : public TextureCache {
                                 u32 length_scaled_alignment_log2 = 0) {
     return CommitScaledResolveMemory(start_unscaled, length_unscaled, length_scaled_alignment_log2);
   }
+  /**
+   * Direct resolves (resolve_direct_to_texture): instead of going through the EDRAM buffer, guest
+   * memory and a texture load, a resolve is copied straight into the host textures whose data it
+   * replaces.
+   *
+   * Copies the rectangle at source_x, source_y of the image to the textures that
+   * PrepareDirectResolve selected and makes them up to date.
+   *
+   * @param source_image Image already in the transfer source layout, its barrier pending.
+   * @param source_x Left edge of the resolved area in the image, in pixels.
+   * @param source_y Top edge of the resolved area in the image, in pixels.
+   * @param is_memory_written Whether the resolve was also written to memory.
+   */
+  void CommitDirectResolve(const draw_state::ResolveRequest& resolve_info, VkImage source_image,
+                           DeferredCommandBuffer::ImageCopyMode mode, u32 source_x, u32 source_y,
+                           bool is_memory_written);
   VkBuffer GetScaledResolveBuffer() const { return scaled_resolve_buffer_; }
   void UseScaledResolveBufferForRead();
   void UseScaledResolveBufferForWrite(u64 written_start_scaled, u64 written_length_scaled);
@@ -148,6 +165,9 @@ class VulkanTextureCache final : public TextureCache {
  protected:
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
   bool IsScaledResolveSupportedForFormat(TextureKey key) const override;
+  bool IsDirectResolveFormat(xenos::TextureFormat format) const override {
+    return (direct_resolve_formats_ >> static_cast<u32>(format)) & 1;
+  }
   u32 GetHostFormatSwizzle(TextureKey key) const override;
 
   u32 GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const override;
@@ -351,6 +371,11 @@ class VulkanTextureCache final : public TextureCache {
   static const HostFormatPair kHostFormatDXNUnaligned;
   static const HostFormatPair kHostFormatDXT5AUnaligned;
   HostFormatPair host_formats_[64];
+  /**
+   * Whether the host supports the copies direct resolves make into textures of each guest format,
+   * one bit per format, none with the setting off.
+   */
+  u64 direct_resolve_formats_ = 0;
 
   VkPipelineLayout load_pipeline_layout_ = VK_NULL_HANDLE;
   std::array<VkPipeline, kLoadShaderCount> load_pipelines_{};

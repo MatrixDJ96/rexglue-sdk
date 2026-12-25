@@ -18,12 +18,14 @@
 #include <memory>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <rex/assert.h>
 #include <rex/utility.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/shared_memory.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/fetch.h>
@@ -84,7 +86,27 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     return false;
   }
 
+  /**
+   * Direct resolves (gpu.xenos.resolve_direct_to_texture): instead of going through
+   * the EDRAM buffer, guest memory and a texture load, a resolve of an 8888
+   * color render target is copied straight into the host textures whose data
+   * it replaces.
+   *
+   * Collects the textures made of the resolve's destination (address, size,
+   * format - whether up to date or not: games resolve to the same memory in
+   * several formats within a frame) that the resolve of a width x height
+   * rectangle can be written to directly. False if there are none. They stay
+   * collected until FinishDirectResolve.
+   *
+   * @param only_dependents_out No other texture currently holds data loaded from
+   *                            the destination memory, so the copy to memory may be skipped.
+   */
+  bool PrepareDirectResolve(const draw_state::ResolveRequest& resolve_info, u32 width, u32 height,
+                            bool& only_dependents_out);
+
   static u32 GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle);
+  /** The host swizzle with red and blue exchanged (see Texture::SetRedBlueExchanged). */
+  static u32 ExchangeRedBlueInSwizzle(u32 host_swizzle);
 
   void TextureFetchConstantWritten(u32 index) { TextureFetchConstantsWritten(index, index); }
   void TextureFetchConstantsWritten(u32 first_index, u32 last_index) {
@@ -211,6 +233,19 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     u64 base_content_hash = 0;
     u64 mips_content_hash = 0;
 
+    /**
+     * Whether the image holds red and blue exchanged compared to what a load
+     * from guest memory would give (a direct resolve of a red/blue-swapping
+     * resolve copies the render target as it is); views exchange them back.
+     */
+    bool IsRedBlueExchanged() const { return red_blue_exchanged_; }
+    void SetRedBlueExchanged(bool exchanged) {
+      if (red_blue_exchanged_ != exchanged) {
+        red_blue_exchanged_ = exchanged;
+        texture_cache_.host_views_changed_ = true;
+      }
+    }
+
     bool IsBaseOutdated([[maybe_unused]] const ScopeGuard& watch_lock) const {
       return base_outdated_;
     }
@@ -250,6 +285,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     Texture* used_next_;
     bool in_usage_list_;
     bool force_load_3d_tiling_ = false;
+    bool red_blue_exchanged_ = false;
 
     // Accessed within the global critical region to synchronize with shared memory.
     bool base_outdated_ = false;
@@ -468,10 +504,50 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     const TextureBinding& binding = texture_bindings_[fetch_constant_index];
     return binding.key.is_valid ? &binding : nullptr;
   }
+  /**
+   * Whether the host supports the copies direct resolves make into textures of
+   * this guest format.
+   */
+  virtual bool IsDirectResolveFormat(xenos::TextureFormat /*format*/) const { return false; }
+  struct DirectResolveTarget {
+    Texture* texture;
+    u32 level;
+    u32 x, y, width, height;
+  };
+  const std::vector<DirectResolveTarget>& GetDirectResolveTargets() const {
+    return direct_resolve_targets_;
+  }
+  /**
+   * Makes the collected textures up to date after the driver recorded the copies.
+   *
+   * @param is_memory_written False if the destination memory was not written although other
+   *                          textures may hold data loaded from it - they become outdated (and
+   *                          reload what the memory held before if used again).
+   */
+  void FinishDirectResolve(const draw_state::ResolveRequest& resolve_info, bool is_memory_written);
+
   /** Called when a texture binding changes, for the implementation to update dependent state. */
   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
 
  private:
+  /**
+   * Textures whose current host contents were loaded from memory overlapping
+   * the range and are still up to date with it (each with whether it's their
+   * mip tail, not their base level, that overlaps). Returns false if something
+   * other than a texture watches the range as well.
+   */
+  bool GetTexturesWatchingRange(u32 start, u32 length,
+                                std::vector<std::pair<Texture*, bool>>& textures_out);
+  /**
+   * The (page of the level's data, level) pairs of the mip levels of the
+   * texture that a direct resolve can write: whole levels of 2D textures in
+   * the formats handled, stored on their own at a page boundary.
+   */
+  void GetDirectResolveLevels(const Texture& texture,
+                              std::vector<std::pair<u32, u32>>& levels_out) const;
+  void AddDirectResolveCandidate(Texture& texture);
+  void RemoveDirectResolveCandidate(const Texture& texture);
+
   // Trivial, so the request arrays are not cleared on each call.
   struct PendingTextureLoad {
     Texture* texture;
@@ -539,6 +615,25 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher> textures_;
 
   u64 textures_total_host_memory_usage_ = 0;
+
+  /**
+   * Textures of formats direct resolves can write, by the page of their
+   * level (added when loaded, removed when destroyed).
+   */
+  std::unordered_map<u32, std::vector<std::pair<Texture*, u32>>> direct_resolve_candidates_;
+  std::vector<std::pair<Texture*, bool>> direct_resolve_watchers_;
+  std::vector<DirectResolveTarget> direct_resolve_targets_;
+  /**
+   * The targets of the last committed direct resolve: a resolve to memory
+   * further down in the same texture (the second tile of a frame drawn in two
+   * tiles) has no texture of its own at its address, and continues these.
+   */
+  std::vector<DirectResolveTarget> direct_resolve_last_targets_;
+  /**
+   * The red and blue order of a texture changed, by a direct resolve or by a load
+   * after one: its views changed, so the bindings must be made again.
+   */
+  bool host_views_changed_ = false;
 
   Texture* texture_used_first_ = nullptr;
   Texture* texture_used_last_ = nullptr;

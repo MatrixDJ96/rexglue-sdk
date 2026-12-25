@@ -181,6 +181,20 @@ u32 TextureCache::GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle)
   return host_swizzle;
 }
 
+u32 TextureCache::ExchangeRedBlueInSwizzle(u32 host_swizzle) {
+  u32 exchanged_swizzle = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    u32 component = (host_swizzle >> (3 * i)) & 0b111;
+    if (component == xenos::REXGPU_SWIZZLE_R) {
+      component = xenos::REXGPU_SWIZZLE_B;
+    } else if (component == xenos::REXGPU_SWIZZLE_B) {
+      component = xenos::REXGPU_SWIZZLE_R;
+    }
+    exchanged_swizzle |= component << (3 * i);
+  }
+  return exchanged_swizzle;
+}
+
 bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pending_load_out,
                                       PendingSharedMemoryRange* pending_ranges_out,
                                       size_t& pending_range_count_out) {
@@ -202,6 +216,11 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
   }
   if (!base_outdated && !mips_outdated) {
     return false;
+  }
+  if (texture.IsRedBlueExchanged()) {
+    // The views are for all levels, and a load does not exchange.
+    base_outdated = texture.GetGuestBaseSize() != 0;
+    mips_outdated = texture.GetGuestMipsSize() != 0;
   }
 
   pending_load_out.texture = &texture;
@@ -287,6 +306,10 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
     if (load_mips) {
       texture.mips_content_hash = mips_hash;
     }
+    // Loaded from memory again after a red/blue-exchanging direct resolve.
+    texture.SetRedBlueExchanged(false);
+    // Levels a resolve may be copied to directly later.
+    AddDirectResolveCandidate(texture);
   }
 
   // Scaled resolves are watched too, to detect CPU reuse of the memory.
@@ -294,6 +317,217 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
   texture.LogAction("Loaded");
 
   return true;
+}
+
+bool TextureCache::GetTexturesWatchingRange(u32 start, u32 length,
+                                            std::vector<std::pair<Texture*, bool>>& textures_out) {
+  textures_out.clear();
+  bool only_textures = true;
+  GetSharedMemory().ForEachWatchedRange(
+      start, length,
+      [&](SharedMemory::WatchCallback callback, void* context, void* /*data*/, u64 argument) {
+        if (callback != WatchCallback) {
+          only_textures = false;
+          return;
+        }
+        const std::pair<Texture*, bool> entry(static_cast<Texture*>(context), argument != 0);
+        if (std::ranges::find(textures_out, entry) == textures_out.end()) {
+          textures_out.push_back(entry);
+        }
+      });
+  return only_textures;
+}
+
+void TextureCache::GetDirectResolveLevels(const Texture& texture,
+                                          std::vector<std::pair<u32, u32>>& levels_out) const {
+  levels_out.clear();
+  const TextureKey& key = texture.GetKey();
+  if (IsDrawResolutionScaled() || key.dimension != xenos::DataDimension::k2DOrStacked ||
+      key.depth_or_array_size_minus_1 || key.signed_separate || key.scaled_resolve || !key.tiled ||
+      !IsDirectResolveFormat(key.format)) {
+    return;
+  }
+  const xenos::GuestTextureLayout& layout = texture.GetGuestLayout();
+  if (layout.packed_level == 0) {
+    return;
+  }
+  if (key.base_page) {
+    levels_out.emplace_back(key.base_page, 0);
+  }
+  if (key.mip_page) {
+    for (u32 level = 1; level <= key.mip_max_level && level < layout.packed_level; ++level) {
+      const u32 offset = layout.mip_offsets_bytes[level];
+      if (!(offset & 0xFFF)) {
+        levels_out.emplace_back(key.mip_page + (offset >> 12), level);
+      }
+    }
+  }
+}
+
+void TextureCache::AddDirectResolveCandidate(Texture& texture) {
+  std::vector<std::pair<u32, u32>> direct_levels;
+  GetDirectResolveLevels(texture, direct_levels);
+  for (const auto& [page, level] : direct_levels) {
+    auto& candidates = direct_resolve_candidates_[page];
+    const std::pair<Texture*, u32> candidate(&texture, level);
+    if (std::ranges::find(candidates, candidate) == candidates.end()) {
+      candidates.push_back(candidate);
+    }
+  }
+}
+
+void TextureCache::RemoveDirectResolveCandidate(const Texture& texture) {
+  std::erase_if(direct_resolve_candidates_, [&texture](auto& page) {
+    std::erase_if(page.second, [&](const auto& candidate) { return candidate.first == &texture; });
+    return page.second.empty();
+  });
+  const auto is_texture = [&texture](const DirectResolveTarget& target) {
+    return target.texture == &texture;
+  };
+  std::erase_if(direct_resolve_targets_, is_texture);
+  std::erase_if(direct_resolve_last_targets_, is_texture);
+}
+
+bool TextureCache::PrepareDirectResolve(const draw_state::ResolveRequest& resolve_info, u32 width,
+                                        u32 height, bool& only_dependents_out) {
+  direct_resolve_targets_.clear();
+  only_dependents_out = false;
+  if (IsDrawResolutionScaled() || !width || !height) {
+    return false;
+  }
+  const xenos::reg::RB_COPY_DEST_INFO dest_info = resolve_info.copy_dest_info;
+  // Depth resolves store their (unnamed in ColorFormat) depth format, 23.
+  const auto texture_format = static_cast<xenos::TextureFormat>(dest_info.copy_dest_format);
+  if (!IsDirectResolveFormat(texture_format) || dest_info.copy_dest_exp_bias ||
+      dest_info.copy_dest_array || (resolve_info.copy_dest_base & 0xFFF)) {
+    return false;
+  }
+  const bool rb_swap = dest_info.copy_dest_swap != 0;
+  const u32 dest_x = static_cast<u32>(resolve_info.copy_dest_coordinate_info.offset_x_div_8)
+                     << xenos::kResolveAlignmentPixelsLog2;
+  const u32 dest_y = static_cast<u32>(resolve_info.copy_dest_coordinate_info.offset_y_div_8)
+                     << xenos::kResolveAlignmentPixelsLog2;
+  const u32 dest_pitch =
+      static_cast<u32>(resolve_info.copy_dest_coordinate_info.pitch_aligned_div_32)
+      << xenos::kTextureTileWidthHeightLog2;
+  const u32 bytes_per_texel = xenos::FormatInfo::Get(texture_format)->GetBytesPerBlock();
+  // Textures made of the destination, or, with none there, the base level of
+  // the textures the previous direct resolve wrote, if the destination is a
+  // row further down in them (tile rows of 32 for tiled textures).
+  std::vector<std::pair<Texture*, u32>> continued;
+  u32 continued_rows = 0;
+  const std::vector<std::pair<Texture*, u32>>* candidates = nullptr;
+  const u32 dest_address = resolve_info.copy_dest_base & 0x1FFFFFFF;
+  auto candidates_it = direct_resolve_candidates_.find(dest_address >> 12);
+  if (candidates_it != direct_resolve_candidates_.end()) {
+    candidates = &candidates_it->second;
+  } else {
+    for (const DirectResolveTarget& last : direct_resolve_last_targets_) {
+      if (last.level) {
+        continue;
+      }
+      const TextureKey& key = last.texture->GetKey();
+      const u32 base_address = key.base_page << 12;
+      const u32 row_pitch = last.texture->GetGuestLayout().base.row_pitch_bytes;
+      // Only tiled textures are candidates.
+      const u32 row_group = row_pitch << xenos::kTextureTileWidthHeightLog2;
+      if (!row_group || dest_address <= base_address || (dest_address - base_address) % row_group) {
+        continue;
+      }
+      const u32 rows = (dest_address - base_address) / row_pitch;
+      if (rows >= key.GetHeight() || (!continued.empty() && rows != continued_rows)) {
+        continue;
+      }
+      continued_rows = rows;
+      continued.emplace_back(last.texture, 0);
+    }
+    if (continued.empty()) {
+      return false;
+    }
+    candidates = &continued;
+  }
+  for (const auto& [texture, level] : *candidates) {
+    const TextureKey& key = texture->GetKey();
+    const xenos::GuestTextureLayout& layout = texture->GetGuestLayout();
+    const u32 level_width = std::max(key.GetWidth() >> level, u32{1});
+    const u32 level_height = std::max(key.GetHeight() >> level, u32{1});
+    const u32 target_y = dest_y + continued_rows;
+    if (key.format != texture_format ||
+        static_cast<u32>(key.endianness) != static_cast<u32>(dest_info.copy_dest_endian) ||
+        (level ? layout.mips[level] : layout.base).row_pitch_bytes !=
+            dest_pitch * bytes_per_texel ||
+        dest_x >= level_width || target_y >= level_height ||
+        (key.mip_max_level && !settings_.resolve_direct_mip_chains.Get())) {
+      continue;
+    }
+    DirectResolveTarget target;
+    target.texture = texture;
+    target.level = level;
+    target.x = dest_x;
+    target.y = target_y;
+    target.width = std::min(width, level_width - dest_x);
+    target.height = std::min(height, level_height - target_y);
+    const bool whole_level =
+        !dest_x && !target_y && target.width == level_width && target.height == level_height;
+    if (key.mip_max_level) {
+      // One level of several: the others must hold valid data. Red and blue
+      // are exchanged (or not) for the whole image; a resolve of the whole
+      // base level may change that, on the assumption that the game makes
+      // the smaller levels from it next (a mip chain rendered every frame).
+      if (texture->GetOutdatedMask() ||
+          (texture->IsRedBlueExchanged() != rb_swap && !(whole_level && !level))) {
+        continue;
+      }
+    } else if (!whole_level &&
+               (texture->GetOutdatedMask() || texture->IsRedBlueExchanged() != rb_swap)) {
+      // The rest of the texture must hold valid data in the same red / blue
+      // order.
+      continue;
+    }
+    direct_resolve_targets_.push_back(target);
+  }
+  if (direct_resolve_targets_.empty()) {
+    return false;
+  }
+  // Anything else holding data loaded from this memory needs the memory
+  // written (which makes it reload).
+  bool only_dependents =
+      GetTexturesWatchingRange(resolve_info.copy_dest_extent_start,
+                               resolve_info.copy_dest_extent_length, direct_resolve_watchers_);
+  for (const std::pair<Texture*, bool>& watcher : direct_resolve_watchers_) {
+    bool is_target = false;
+    for (const DirectResolveTarget& target : direct_resolve_targets_) {
+      is_target |= target.texture == watcher.first;
+    }
+    only_dependents &= is_target;
+  }
+  only_dependents_out = only_dependents;
+  return true;
+}
+
+void TextureCache::FinishDirectResolve(const draw_state::ResolveRequest& resolve_info,
+                                       bool is_memory_written) {
+  SharedMemory& shared_memory = GetSharedMemory();
+  if (!is_memory_written) {
+    shared_memory.InvalidateWatchesInRange(resolve_info.copy_dest_extent_start,
+                                           resolve_info.copy_dest_extent_length);
+  }
+  for (const DirectResolveTarget& target : direct_resolve_targets_) {
+    Texture& texture = *target.texture;
+    // Every page must be valid, or a CPU write to it goes unnoticed and the texture is loaded.
+    const std::pair<u32, u32> ranges[] = {
+        {texture.GetKey().base_page << 12, texture.GetGuestBaseSize()},
+        {texture.GetKey().mip_page << 12, texture.GetGuestMipsSize()}};
+    if (!shared_memory.RequestRanges(ranges, std::size(ranges))) {
+      REXGPU_ERROR("Failed to request the memory of a texture that a resolve was copied to");
+    }
+    texture.base_content_hash = 0;
+    texture.mips_content_hash = 0;
+    texture.SetRedBlueExchanged(resolve_info.copy_dest_info.copy_dest_swap != 0);
+    // Outdated before, or made so by the write to memory: up to date now.
+    texture.UpdateAndWatch(shared_memory.AcquireLock());
+  }
+  direct_resolve_last_targets_ = std::exchange(direct_resolve_targets_, {});
 }
 
 void TextureCache::RequestTextures(u32 used_texture_mask) {
@@ -451,6 +685,9 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
       }
     }
   }
+  if (std::exchange(host_views_changed_, false)) {
+    bindings_changed = UINT32_MAX;
+  }
   if (bindings_changed) {
     UpdateHostTextureBindings(bindings_changed);
   }
@@ -520,6 +757,7 @@ TextureCache::Texture::Texture(TextureCache& texture_cache, const TextureKey& ke
 }
 
 TextureCache::Texture::~Texture() {
+  texture_cache_.RemoveDirectResolveCandidate(*this);
   {
     // The handles are read and unlinked under the watch lock.
     SharedMemory& shared_memory = GetTextureCache().GetSharedMemory();

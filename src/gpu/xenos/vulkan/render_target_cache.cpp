@@ -18,6 +18,8 @@
 #include <format>
 #include <iterator>
 #include <memory>
+#include <optional>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -32,6 +34,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+#include "gpu/xenos/vulkan/direct_resolve_glsl.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/shared_memory_descriptor.h"
 #include <rex/xenos/fetch.h>
@@ -198,6 +201,11 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     if (!fsi_path_supported) {
       path_ = Path::kHostRenderTargets;
     }
+  }
+
+  if (path_ == Path::kHostRenderTargets && !IsDrawResolutionScaled()) {
+    resolve_direct_to_texture_ =
+        command_processor_.GetXenosSettings().resolve_direct_to_texture.Get();
   }
 
   constexpr VkFormatFeatureFlags kUsedDepthFormatFeatures =
@@ -908,6 +916,8 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
   // Must precede pool destruction, as ShutdownCommon runs too late from the destructor.
   DestroyAllRenderTargets();
 
+  DestroyDirectConvertResources();
+
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
                                              resolve_fsi_clear_64bpp_pipeline_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
@@ -1066,9 +1076,330 @@ void VulkanRenderTargetCache::EndSubmission() {
   }
 }
 
+std::optional<VulkanRenderTargetCache::DirectResolve> VulkanRenderTargetCache::PrepareDirectResolve(
+    const draw_state::ResolveRequest& resolve_info, VulkanTextureCache& texture_cache) {
+  if (!resolve_direct_to_texture_ || !resolve_info.copy_dest_extent_length ||
+      (resolve_info.copy_dest_info.copy_dest_swap &&
+       !command_processor_.GetVulkanDevice()->GetProperties().imageViewFormatSwizzle)) {
+    return std::nullopt;
+  }
+  const bool is_depth = resolve_info.IsCopyingDepth();
+  const draw_state::ResolveEDRAMLayout edram_info =
+      is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
+  const auto dest_format =
+      static_cast<xenos::TextureFormat>(resolve_info.copy_dest_info.copy_dest_format);
+  const xenos::MSAASamples msaa_samples = edram_info.msaa_samples;
+  const xenos::CopySampleSelect sample_select =
+      resolve_info.copy_dest_coordinate_info.copy_sample_select;
+
+  DirectResolve direct_resolve{};
+  const auto color_format = static_cast<xenos::ColorRenderTargetFormat>(edram_info.format);
+  if (!is_depth && (color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+                    color_format == xenos::ColorRenderTargetFormat::k_2_10_10_10)) {
+    // Source formats whose host image holds 8 bits per component, and destination formats of 8 or
+    // 10 bits per component: converting between them by a blit gives the same values as the path
+    // through memory.
+    const bool is_same_format = color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
+                                dest_format == xenos::TextureFormat::k_8_8_8_8;
+    if (dest_format == xenos::TextureFormat::k_16_16_16_16_FLOAT ||
+        dest_format == xenos::TextureFormat::k_24_8_FLOAT) {
+      return std::nullopt;
+    }
+    // Multisampled sources only by averaging all samples, without a format change.
+    if (msaa_samples == xenos::MSAASamples::k1X) {
+      direct_resolve.copy_mode = is_same_format ? DeferredCommandBuffer::ImageCopyMode::kCopy
+                                                : DeferredCommandBuffer::ImageCopyMode::kBlit;
+    } else if (resolve_direct_to_texture_ >= 2 && is_same_format &&
+               ((msaa_samples == xenos::MSAASamples::k2X && msaa_2x_attachments_supported_ &&
+                 sample_select == xenos::CopySampleSelect::k01) ||
+                (msaa_samples == xenos::MSAASamples::k4X &&
+                 sample_select == xenos::CopySampleSelect::k0123))) {
+      direct_resolve.copy_mode = DeferredCommandBuffer::ImageCopyMode::kResolve;
+    } else {
+      return std::nullopt;
+    }
+  } else {
+    // 2:10:10:10 float color and float24 depth (resolve_direct_hdr_depth): converted by a compute
+    // shader into a scratch image, then copied. The second tile of a merged frame too: its rows are
+    // below the first tile's in the render target, and its destination continues the first tile's
+    // texture.
+    const bool is_convertible =
+        is_depth ? static_cast<xenos::DepthRenderTargetFormat>(edram_info.format) ==
+                           xenos::DepthRenderTargetFormat::kD24FS8 &&
+                       dest_format == xenos::TextureFormat::k_24_8_FLOAT
+                 : color_format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT &&
+                       dest_format == xenos::TextureFormat::k_16_16_16_16_FLOAT;
+    if (!is_convertible || msaa_samples == xenos::MSAASamples::k4X ||
+        !command_processor_.GetXenosSettings().resolve_direct_hdr_depth.Get()) {
+      return std::nullopt;
+    }
+    direct_resolve.is_converted = true;
+    // The samples: one, or (color only) the average of both of 2x.
+    if (msaa_samples == xenos::MSAASamples::k2X) {
+      const auto get_host_sample = [this](u32 guest_sample) {
+        return static_cast<i32>(draw_state::GetD3D10SampleIndexForGuest2xMSAA(
+            guest_sample, msaa_2x_attachments_supported_));
+      };
+      switch (sample_select) {
+        case xenos::CopySampleSelect::k0:
+          direct_resolve.samples[0] = get_host_sample(0);
+          break;
+        case xenos::CopySampleSelect::k1:
+          direct_resolve.samples[0] = get_host_sample(1);
+          break;
+        case xenos::CopySampleSelect::k01:
+          if (is_depth) {
+            return std::nullopt;
+          }
+          direct_resolve.samples[0] = get_host_sample(0);
+          direct_resolve.samples[1] = get_host_sample(1);
+          break;
+        default:
+          return std::nullopt;
+      }
+    }
+  }
+
+  // One render target must own the whole source area, with the layout the resolve assumes.
+  std::optional<ResolveSource> source = FindResolveSource(resolve_info);
+  if (!source) {
+    return std::nullopt;
+  }
+  direct_resolve.source = *source;
+  direct_resolve.width = static_cast<u32>(resolve_info.coordinate_info.width_div_8)
+                         << xenos::kResolveAlignmentPixelsLog2;
+  direct_resolve.height = resolve_info.height_div_8 << xenos::kResolveAlignmentPixelsLog2;
+  if (direct_resolve.is_converted && (direct_resolve.width > kDirectConvertImageSize ||
+                                      direct_resolve.height > kDirectConvertImageSize)) {
+    return std::nullopt;
+  }
+  if (!texture_cache.PrepareDirectResolve(resolve_info, direct_resolve.width, direct_resolve.height,
+                                          direct_resolve.only_dependents) ||
+      (direct_resolve.is_converted &&
+       !EnsureDirectConvert(is_depth, msaa_samples != xenos::MSAASamples::k1X))) {
+    return std::nullopt;
+  }
+  return direct_resolve;
+}
+
+void VulkanRenderTargetCache::PerformDirectResolve(const draw_state::ResolveRequest& resolve_info,
+                                                   const DirectResolve& direct_resolve,
+                                                   VulkanTextureCache& texture_cache,
+                                                   bool is_memory_written) {
+  if (direct_resolve.is_converted) {
+    // Converted into the scratch image, then copied from there.
+    RunDirectConvert(direct_resolve);
+    texture_cache.CommitDirectResolve(resolve_info,
+                                      direct_convert_[resolve_info.IsCopyingDepth()].image,
+                                      direct_resolve.copy_mode, 0, 0, is_memory_written);
+    return;
+  }
+  auto& render_target = *static_cast<VulkanRenderTarget*>(direct_resolve.source.render_target);
+  command_processor_.PushImageMemoryBarrier(
+      render_target.GetImage(), gpu::vulkan::objects::BuildSubresourceRange(),
+      render_target.GetCurrentStageMask(), VK_PIPELINE_STAGE_TRANSFER_BIT,
+      render_target.GetCurrentAccessMask(), VK_ACCESS_TRANSFER_READ_BIT,
+      render_target.GetCurrentLayout(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  render_target.SetUsage(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  texture_cache.CommitDirectResolve(resolve_info, render_target.GetImage(),
+                                    direct_resolve.copy_mode, direct_resolve.source.x,
+                                    direct_resolve.source.y, is_memory_written);
+}
+
+bool VulkanRenderTargetCache::EnsureDirectConvert(bool is_depth, bool is_multisampled) {
+  DirectConvert& convert = direct_convert_[is_depth];
+  VkPipeline& pipeline = convert.pipelines[is_multisampled];
+  if (pipeline != VK_NULL_HANDLE) {
+    return true;
+  }
+  if (convert.failed) {
+    return false;
+  }
+  // Cleared on success. Anything created before a failure is destroyed on shutdown.
+  convert.failed = true;
+  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+
+  if (direct_convert_storage_layout_ == VK_NULL_HANDLE) {
+    VkDescriptorSetLayoutBinding binding = {};
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    binding.descriptorCount = 1;
+    binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutCreateInfo layout_create_info = {};
+    layout_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    layout_create_info.bindingCount = 1;
+    layout_create_info.pBindings = &binding;
+    if (dfn.vkCreateDescriptorSetLayout(device, &layout_create_info, nullptr,
+                                        &direct_convert_storage_layout_) != VK_SUCCESS) {
+      REXGPU_FAIL(false, "Failed to create the Vulkan resolve conversion descriptor set layout");
+    }
+  }
+
+  if (convert.pipeline_layout == VK_NULL_HANDLE) {
+    const VkDescriptorSetLayout set_layouts[] = {
+        is_depth ? descriptor_set_layout_sampled_image_x2_ : descriptor_set_layout_sampled_image_,
+        direct_convert_storage_layout_};
+    VkPushConstantRange push_constant_range;
+    push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    push_constant_range.offset = 0;
+    push_constant_range.size = sizeof(DirectConvertConstants);
+    VkPipelineLayoutCreateInfo layout_create_info = {};
+    layout_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layout_create_info.setLayoutCount = static_cast<u32>(std::size(set_layouts));
+    layout_create_info.pSetLayouts = set_layouts;
+    layout_create_info.pushConstantRangeCount = 1;
+    layout_create_info.pPushConstantRanges = &push_constant_range;
+    if (dfn.vkCreatePipelineLayout(device, &layout_create_info, nullptr,
+                                   &convert.pipeline_layout) != VK_SUCCESS) {
+      REXGPU_FAIL(false, "Failed to create the Vulkan resolve conversion pipeline layout");
+    }
+  }
+
+  if (convert.descriptor_set == VK_NULL_HANDLE) {
+    const VkFormat format = is_depth ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R16G16B16A16_SFLOAT;
+    VkImageCreateInfo image_create_info = {};
+    image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image_create_info.imageType = VK_IMAGE_TYPE_2D;
+    image_create_info.format = format;
+    image_create_info.extent = {kDirectConvertImageSize, kDirectConvertImageSize, 1};
+    image_create_info.mipLevels = 1;
+    image_create_info.arrayLayers = 1;
+    image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_create_info.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!gpu::vulkan::objects::CreateDedicatedAllocationImage(
+            vulkan_device, image_create_info, gpu::vulkan::objects::MemoryPurpose::kDeviceLocal,
+            convert.image, convert.memory)) {
+      REXGPU_FAIL(false, "Failed to create the Vulkan resolve conversion image");
+    }
+    VkImageViewCreateInfo view_create_info = {};
+    view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view_create_info.image = convert.image;
+    view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_create_info.format = format;
+    view_create_info.subresourceRange = gpu::vulkan::objects::BuildSubresourceRange();
+    if (dfn.vkCreateImageView(device, &view_create_info, nullptr, &convert.view) != VK_SUCCESS) {
+      REXGPU_FAIL(false, "Failed to create the Vulkan resolve conversion image view");
+    }
+    const VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
+    VkDescriptorPoolCreateInfo pool_create_info = {};
+    pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pool_create_info.maxSets = 1;
+    pool_create_info.poolSizeCount = 1;
+    pool_create_info.pPoolSizes = &pool_size;
+    if (dfn.vkCreateDescriptorPool(device, &pool_create_info, nullptr, &convert.descriptor_pool) !=
+        VK_SUCCESS) {
+      REXGPU_FAIL(false, "Failed to create the Vulkan resolve conversion descriptor pool");
+    }
+    VkDescriptorSetAllocateInfo allocate_info = {};
+    allocate_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocate_info.descriptorPool = convert.descriptor_pool;
+    allocate_info.descriptorSetCount = 1;
+    allocate_info.pSetLayouts = &direct_convert_storage_layout_;
+    if (dfn.vkAllocateDescriptorSets(device, &allocate_info, &convert.descriptor_set) !=
+        VK_SUCCESS) {
+      REXGPU_FAIL(false, "Failed to allocate the Vulkan resolve conversion descriptor set");
+    }
+    VkDescriptorImageInfo image_info = {};
+    image_info.imageView = convert.view;
+    image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkWriteDescriptorSet write = {};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = convert.descriptor_set;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    write.pImageInfo = &image_info;
+    dfn.vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+  }
+
+  std::vector<u32> spirv;
+  std::string error;
+  if (!command_processor_.CompileGLSLToSPIRV(VK_SHADER_STAGE_COMPUTE_BIT,
+                                             BuildDirectConvertGLSL(is_depth, is_multisampled),
+                                             spirv, error)) {
+    REXGPU_FAIL(false, "Failed to compile the Vulkan resolve conversion shader: {}", error);
+  }
+  pipeline = gpu::vulkan::objects::CreateComputePipeline(vulkan_device, convert.pipeline_layout,
+                                                         spirv.data(), spirv.size() * sizeof(u32));
+  if (pipeline == VK_NULL_HANDLE) {
+    REXGPU_FAIL(false, "Failed to create the Vulkan resolve conversion pipeline");
+  }
+  convert.failed = false;
+  return true;
+}
+
+void VulkanRenderTargetCache::RunDirectConvert(const DirectResolve& direct_resolve) {
+  auto& render_target = *static_cast<VulkanRenderTarget*>(direct_resolve.source.render_target);
+  const RenderTargetKey key = render_target.GetKey();
+  DirectConvert& convert = direct_convert_[key.is_depth];
+  command_processor_.PushImageMemoryBarrier(
+      render_target.GetImage(),
+      gpu::vulkan::objects::BuildSubresourceRange(
+          key.is_depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+                       : VK_IMAGE_ASPECT_COLOR_BIT),
+      render_target.GetCurrentStageMask(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      render_target.GetCurrentAccessMask(), VK_ACCESS_SHADER_READ_BIT,
+      render_target.GetCurrentLayout(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  render_target.SetUsage(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  // The previous contents aren't needed (a copy from it may still be reading).
+  command_processor_.PushImageMemoryBarrier(
+      convert.image, gpu::vulkan::objects::BuildSubresourceRange(),
+      convert.image_used ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      0, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+  convert.image_used = true;
+  command_processor_.SubmitBarriers(true);
+
+  DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+  command_processor_.BindExternalComputePipeline(
+      convert.pipelines[key.msaa_samples != xenos::MSAASamples::k1X]);
+  const VkDescriptorSet descriptor_sets[] = {render_target.GetDescriptorSetTransferSource(),
+                                             convert.descriptor_set};
+  command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, convert.pipeline_layout, 0,
+                                         static_cast<u32>(std::size(descriptor_sets)),
+                                         descriptor_sets, 0, nullptr);
+  const DirectConvertConstants constants = {
+      {static_cast<i32>(direct_resolve.source.x), static_cast<i32>(direct_resolve.source.y)},
+      {direct_resolve.width, direct_resolve.height},
+      direct_resolve.samples[0],
+      direct_resolve.samples[1],
+      static_cast<u32>(depth_float24_round_)};
+  command_buffer.CmdVkPushConstants(convert.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                    sizeof(constants), &constants);
+  command_buffer.CmdVkDispatch((direct_resolve.width + 7) / 8, (direct_resolve.height + 7) / 8, 1);
+  command_processor_.PushImageMemoryBarrier(
+      convert.image, gpu::vulkan::objects::BuildSubresourceRange(),
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+}
+
+void VulkanRenderTargetCache::DestroyDirectConvertResources() {
+  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  using gpu::vulkan::objects::DestroyAndNullHandle;
+  for (DirectConvert& convert : direct_convert_) {
+    for (VkPipeline& pipeline : convert.pipelines) {
+      DestroyAndNullHandle(dfn.vkDestroyPipeline, device, pipeline);
+    }
+    DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device, convert.pipeline_layout);
+    DestroyAndNullHandle(dfn.vkDestroyDescriptorPool, device, convert.descriptor_pool);
+    DestroyAndNullHandle(dfn.vkDestroyImageView, device, convert.view);
+    DestroyAndNullHandle(dfn.vkDestroyImage, device, convert.image);
+    DestroyAndNullHandle(dfn.vkFreeMemory, device, convert.memory);
+    convert = {};
+  }
+  DestroyAndNullHandle(dfn.vkDestroyDescriptorSetLayout, device, direct_convert_storage_layout_);
+}
+
 bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemory& shared_memory,
                                       VulkanTextureCache& texture_cache, u32& written_address_out,
-                                      u32& written_length_out) {
+                                      u32& written_length_out, bool memory_copy_required) {
   REX_PROFILE_SCOPE("gpu");
   written_address_out = 0;
   written_length_out = 0;
@@ -1092,8 +1423,17 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   const VkDevice device = vulkan_device->GetDevice();
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
 
+  // Direct resolve: a copy of one host render target's rectangle straight into the host textures
+  // that hold this data.
+  const std::optional<DirectResolve> direct_resolve =
+      PrepareDirectResolve(resolve_info, texture_cache);
+  const i32 skip_memory = command_processor_.GetXenosSettings().resolve_direct_skip_memory.Get();
+  const bool write_memory = resolve_info.copy_dest_extent_length &&
+                            (!direct_resolve || memory_copy_required || !skip_memory ||
+                             (skip_memory == 1 && !direct_resolve->only_dependents));
+
   bool copied = false;
-  if (resolve_info.copy_dest_extent_length) {
+  if (write_memory) {
     draw_state::ResolveCopyShaderConstants copy_shader_constants;
     u32 copy_group_count_x, copy_group_count_y;
     draw_state::ResolveCopyShaderIndex copy_shader =
@@ -1232,6 +1572,9 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
     }
   } else {
     copied = true;
+  }
+  if (direct_resolve && copied) {
+    PerformDirectResolve(resolve_info, *direct_resolve, texture_cache, write_memory);
   }
 
   bool cleared = false;
@@ -1818,6 +2161,10 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
       image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     }
     image_create_info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (resolve_direct_to_texture_) {
+      // For direct resolves (resolve_direct_to_texture).
+      image_create_info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    }
   }
   if (image_create_info.format == VK_FORMAT_UNDEFINED) {
     REXGPU_FAIL(nullptr, "VulkanRenderTargetCache: Unknown {} render target format {}",

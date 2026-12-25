@@ -727,7 +727,7 @@ bool D3D12TextureCache::IsActiveTextureSRVKeysUpToDate(
       }
       continue;
     }
-    if (key.key != binding->key || key.host_swizzle != binding->host_swizzle ||
+    if (key.key != binding->key || key.host_swizzle != GetBindingDescriptorHostSwizzle(*binding) ||
         key.swizzled_signs != binding->swizzled_signs) {
       return false;
     }
@@ -748,7 +748,7 @@ void D3D12TextureCache::WriteActiveTextureSRVKeys(
       continue;
     }
     key.key = binding->key;
-    key.host_swizzle = binding->host_swizzle;
+    key.host_swizzle = GetBindingDescriptorHostSwizzle(*binding);
     key.swizzled_signs = binding->swizzled_signs;
   }
 }
@@ -1281,6 +1281,72 @@ void D3D12TextureCache::CreateCurrentScaledResolveRangeUintPow2UAV(
           element_size_bytes_pow2);
 }
 
+void D3D12TextureCache::CommitDirectResolve(const draw_state::ResolveRequest& resolve_info,
+                                            ID3D12Resource* source, DXGI_FORMAT resolve_format,
+                                            u32 source_x, u32 source_y, bool is_memory_written) {
+  const bool resolve = resolve_format != DXGI_FORMAT_UNKNOWN;
+  const D3D12_RESOURCE_STATES dest_state =
+      resolve ? D3D12_RESOURCE_STATE_RESOLVE_DEST : D3D12_RESOURCE_STATE_COPY_DEST;
+  for (const DirectResolveTarget& target : GetDirectResolveTargets()) {
+    auto& texture = static_cast<D3D12Texture&>(*target.texture);
+    texture.MarkAsUsed();
+    command_processor_.PushTransitionBarrier(texture.GetResource(),
+                                             texture.SetResourceState(dest_state), dest_state);
+  }
+  command_processor_.SubmitBarriers();
+  DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
+  for (const DirectResolveTarget& target : GetDirectResolveTargets()) {
+    ID3D12Resource* dest = static_cast<D3D12Texture*>(target.texture)->GetResource();
+    if (resolve) {
+      D3D12_RECT source_rect;
+      source_rect.left = static_cast<LONG>(source_x);
+      source_rect.top = static_cast<LONG>(source_y);
+      source_rect.right = static_cast<LONG>(source_x + target.width);
+      source_rect.bottom = static_cast<LONG>(source_y + target.height);
+      command_list.D3DResolveSubresourceRegion(dest, target.level, target.x, target.y, source, 0,
+                                               source_rect, resolve_format,
+                                               D3D12_RESOLVE_MODE_AVERAGE);
+    } else {
+      D3D12_TEXTURE_COPY_LOCATION location_dest;
+      location_dest.pResource = dest;
+      location_dest.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      location_dest.SubresourceIndex = target.level;
+      D3D12_TEXTURE_COPY_LOCATION location_source;
+      location_source.pResource = source;
+      location_source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      location_source.SubresourceIndex = 0;
+      D3D12_BOX source_box;
+      source_box.left = source_x;
+      source_box.top = source_y;
+      source_box.front = 0;
+      source_box.right = source_x + target.width;
+      source_box.bottom = source_y + target.height;
+      source_box.back = 1;
+      command_list.D3DCopyTextureRegion(&location_dest, target.x, target.y, 0, &location_source,
+                                        &source_box);
+    }
+  }
+  FinishDirectResolve(resolve_info, is_memory_written);
+}
+
+bool D3D12TextureCache::IsDirectResolveFormat(xenos::TextureFormat format) const {
+  if (!GetXenosSettings().resolve_direct_to_texture.Get()) {
+    return false;
+  }
+  switch (format) {
+    // Copied from render targets of the same host format.
+    case xenos::TextureFormat::k_8_8_8_8:
+    case xenos::TextureFormat::k_2_10_10_10:
+    // Written by the render target cache's conversion shader, then copied
+    // (resolve_direct_hdr_depth).
+    case xenos::TextureFormat::k_16_16_16_16_FLOAT:
+    case xenos::TextureFormat::k_24_8_FLOAT:
+      return true;
+    default:
+      return false;
+  }
+}
+
 ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc_out,
                                                       xenos::TextureFormat& format_out,
                                                       u32* width_unscaled_out,
@@ -1304,9 +1370,12 @@ ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW
       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   srv_desc_out.Format = GetDXGIUnormFormat(key);
   srv_desc_out.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+  u32 host_swizzle = GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(key));
+  if (texture->IsRedBlueExchanged()) {
+    host_swizzle = ExchangeRedBlueInSwizzle(host_swizzle);
+  }
   srv_desc_out.Shader4ComponentMapping =
-      GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(key)) |
-      D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES;
+      host_swizzle | D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES;
   srv_desc_out.Texture2D.MostDetailedMip = 0;
   srv_desc_out.Texture2D.MipLevels = 1;
   srv_desc_out.Texture2D.PlaneSlice = 0;
@@ -1894,9 +1963,19 @@ ID3D12Resource* D3D12TextureCache::D3D12Texture::GetOrCreate3DAs2DResource(
   return texture_3d_as_2d_->GetResource();
 }
 
+u32 D3D12TextureCache::GetBindingDescriptorHostSwizzle(const TextureBinding& binding) {
+  // Textures direct resolves write are never separate signed versions.
+  return binding.texture && binding.texture->IsRedBlueExchanged()
+             ? ExchangeRedBlueInSwizzle(binding.host_swizzle)
+             : binding.host_swizzle;
+}
+
 u32 D3D12TextureCache::FindOrCreateTextureDescriptor(D3D12Texture& texture,
                                                      xenos::DataDimension dimension, bool is_signed,
                                                      u32 host_swizzle) {
+  if (texture.IsRedBlueExchanged()) {
+    host_swizzle = ExchangeRedBlueInSwizzle(host_swizzle);
+  }
   D3D12Texture::SRVDescriptorKey descriptor_key;
   descriptor_key.key = 0;
   descriptor_key.is_signed = static_cast<u32>(is_signed);
