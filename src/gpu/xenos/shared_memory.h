@@ -112,6 +112,22 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   void SetExactWriteInvalidation(bool exact);
 
   /**
+   * When guest memory is uploaded to the GPU again, compare each page with a hash of what was last
+   * uploaded and skip the copy for unchanged pages. Called on the GPU thread, before the first
+   * request.
+   */
+  void SetSkipUnchangedUploads(bool skip);
+
+  /**
+   * Gets the combined fingerprint of the pages covering [start, start + length). Command processor
+   * thread only.
+   *
+   * @return False when a page is unknown: never uploaded through the hashing path, or written by
+   * the GPU since.
+   */
+  bool GetRangeContentHash(u32 start, u32 length, u64& hash_out) const;
+
+  /**
    * Marks the range as containing GPU generated data such as resolves. It triggers modification
    * callbacks, makes the range valid so pages are not copied from main memory until the CPU
    * modifies them, and protects it. RequestRange must run before the GPU writes, so the CPU data is
@@ -167,6 +183,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   void MarkRangeValid(u32 start, u32 length, bool written_by_gpu);
 
+  /** True when the ranges given to UploadRanges are marked valid already, before their hashing. */
+  bool AreUploadRangesMarkedValid() const { return !page_content_hashes_.empty(); }
+
   /**
    * Uploads a range of host pages, only when the sparse host GPU memory allocation succeeded. The
    * ranges are page granular and sorted by address.
@@ -209,6 +228,26 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   bool UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
                           size_t request_count);
+
+  /**
+   * Leaves in upload_ranges_ only the pages whose guest data differs from what
+   * the GPU copy was last uploaded with, and marks all of them valid.
+   */
+  void RemoveUnchangedUploadRanges();
+  /**
+   * After MarkRangeValid for a range whose data could not be uploaded: makes
+   * the next request upload it (the protection stays; the content
+   * fingerprints are cleared).
+   */
+  void InvalidateRangeForReupload(u32 start, u32 length);
+  /**
+   * The content fingerprint of each page: the hash of the guest data last uploaded to it, or 0 when
+   * unknown. An upload of a page whose guest data still matches only needs to make the page valid
+   * again. Empty while SetSkipUnchangedUploads is off. Not protected by the watch lock: only the
+   * command processor thread uses them.
+   */
+  std::vector<u64> page_content_hashes_;
+
   u32 host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
   std::vector<u64> host_gpu_memory_sparse_allocated_;
   u32 host_gpu_memory_sparse_allocations_ = 0;

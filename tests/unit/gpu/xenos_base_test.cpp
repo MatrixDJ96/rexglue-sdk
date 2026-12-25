@@ -486,6 +486,67 @@ REX_TEST_CASE_METHOD(Fixture, "Shared memory reports every range the GPU uses, a
   CHECK(shared.used == std::vector<Used>{{kStart + 0x100000, 0x200, 1}});
 }
 
+REX_TEST_CASE_METHOD(Fixture, "Unchanged pages are not uploaded again",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  shared.SetSkipUnchangedUploads(true);
+  shared.record = true;
+  const rex::u32 page_size_log2 = shared.PageSizeLog2();
+  constexpr rex::u32 kStart = 0x100000;
+  const rex::u32 length = 8 << page_size_log2;
+  auto* data = memory.TranslatePhysical<rex::u8*>(kStart);
+  std::memset(data, 0x55, length);
+  const auto invalidate = [&] {
+    auto lock = shared.AcquireLock();
+    shared.OnPhysicalWrite({kStart, length}, true);
+  };
+
+  rex::u64 hash = 0;
+  CHECK_FALSE(shared.GetRangeContentHash(kStart, length, hash));
+  REQUIRE(shared.RequestRange(kStart, length));
+  REQUIRE(shared.pages == 8);
+  REQUIRE(shared.GetRangeContentHash(kStart, length, hash));
+
+  invalidate();
+  REQUIRE(shared.RequestRange(kStart, length));
+  CHECK(shared.pages == 8);
+  rex::u64 new_hash = 0;
+  REQUIRE(shared.GetRangeContentHash(kStart, length, new_hash));
+  CHECK(new_hash == hash);
+  {
+    auto lock = shared.AcquireLock();
+    CHECK(shared.IsRangeValid(lock, kStart, length));
+  }
+
+  SECTION("only the page that changed is uploaded") {
+    data[(3 << page_size_log2) + 7] = 0xAA;
+    invalidate();
+    REQUIRE(shared.RequestRange(kStart, length));
+    CHECK(shared.recorded.back() ==
+          std::pair<rex::u32, rex::u32>((kStart >> page_size_log2) + 3, 1));
+    REQUIRE(shared.GetRangeContentHash(kStart, length, new_hash));
+    CHECK(new_hash != hash);
+  }
+  SECTION("a page that the GPU wrote is uploaded") {
+    shared.RangeWrittenByGPU(kStart, 1);
+    CHECK_FALSE(shared.GetRangeContentHash(kStart, length, new_hash));
+    invalidate();
+    REQUIRE(shared.RequestRange(kStart, length));
+    CHECK(shared.pages == 9);
+  }
+  SECTION("a failed upload is repeated") {
+    data[0] = 0xAA;
+    invalidate();
+    shared.fail_uploads = true;
+    CHECK_FALSE(shared.RequestRange(kStart, length));
+    shared.fail_uploads = false;
+    REQUIRE(shared.RequestRange(kStart, length));
+    CHECK(shared.pages == 9);
+  }
+}
+
 REX_TEST_CASE_METHOD(Fixture,
                      "An all-valid RequestRange stays valid while a neighbor page is invalidated",
                      "[gpu][xenos][shared_memory]") {

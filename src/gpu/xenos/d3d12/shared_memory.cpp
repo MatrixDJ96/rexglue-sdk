@@ -34,6 +34,8 @@ D3D12SharedMemory::~D3D12SharedMemory() {
 
 bool D3D12SharedMemory::Initialize() {
   SetExactWriteInvalidation(command_processor_.GetXenosSettings().exact_write_invalidation.Get());
+  SetSkipUnchangedUploads(
+      command_processor_.GetXenosSettings().shared_memory_skip_unchanged_uploads.Get());
   InitializeCommon();
 
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
@@ -316,8 +318,11 @@ bool D3D12SharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upl
       if (upload_buffer_mapping == nullptr) {
         REXGPU_FAIL(false, "Failed to get a shared memory upload buffer");
       }
-      MarkRangeValid(upload_range_start << GetPageSizeLog2(), static_cast<u32>(upload_buffer_size),
-                     false);
+      // Marking again would hide a write made since the pages were hashed.
+      if (!AreUploadRangesMarkedValid()) {
+        MarkRangeValid(upload_range_start << GetPageSizeLog2(),
+                       static_cast<u32>(upload_buffer_size), false);
+      }
       const u8* upload_source =
           GetPhysicalForRead(GetMemory(), upload_range_start << GetPageSizeLog2(),
                              static_cast<u32>(upload_buffer_size));

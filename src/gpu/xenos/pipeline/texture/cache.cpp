@@ -248,14 +248,46 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
     }
   }
 
-  if (!LoadHostTextureDataFromResidentMemory(texture, pending_load.load_base,
-                                             pending_load.load_mips)) {
-    return false;
+  // Skip reloading data that is unchanged since the last load: the texture
+  // was invalidated, but the guest data it was loaded from is the same (a CPU
+  // write invalidates the 256 KB around it, and with it unrelated textures).
+  // Known from the shared memory content fingerprints, which the upload just
+  // refreshed; only available for data uploaded from guest memory, never for
+  // GPU-written data or scaled resolves.
+  bool load_base = pending_load.load_base;
+  bool load_mips = pending_load.load_mips;
+  u64 base_hash = 0, mips_hash = 0;
+  if (!texture_key.scaled_resolve) {
+    if (load_base &&
+        GetSharedMemory().GetRangeContentHash(texture_key.base_page << 12,
+                                              texture.GetGuestBaseSize(), base_hash) &&
+        base_hash == texture.base_content_hash) {
+      load_base = false;
+    }
+    if (load_mips &&
+        GetSharedMemory().GetRangeContentHash(texture_key.mip_page << 12,
+                                              texture.GetGuestMipsSize(), mips_hash) &&
+        mips_hash == texture.mips_content_hash) {
+      load_mips = false;
+    }
   }
-  REX_PERF_INC("textures_loaded");
-  REX_PERF_ADD("texture_load_bytes",
-               i64{pending_load.load_base ? texture.GetGuestBaseSize() : 0u} +
-                   i64{pending_load.load_mips ? texture.GetGuestMipsSize() : 0u});
+  if (load_base || load_mips) {
+    if (!LoadHostTextureDataFromResidentMemory(texture, load_base, load_mips)) {
+      // Unknown what the texture holds now.
+      texture.base_content_hash = 0;
+      texture.mips_content_hash = 0;
+      return false;
+    }
+    REX_PERF_INC("textures_loaded");
+    REX_PERF_ADD("texture_load_bytes", i64{load_base ? texture.GetGuestBaseSize() : 0u} +
+                                           i64{load_mips ? texture.GetGuestMipsSize() : 0u});
+    if (load_base) {
+      texture.base_content_hash = base_hash;
+    }
+    if (load_mips) {
+      texture.mips_content_hash = mips_hash;
+    }
+  }
 
   // Scaled resolves are watched too, to detect CPU reuse of the memory.
   texture.UpdateAndWatch(GetSharedMemory().AcquireLock());
