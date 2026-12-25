@@ -40,6 +40,7 @@ add_executable(
   gpu/texture_cache_benchmark_test.cpp
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
+  gpu/shader_constant_overrides_test.cpp
   gpu/vulkan_blend_factor_test.cpp
   gpu/draw_range_gather_test.cpp
   gpu/dxbc_operand_test.cpp

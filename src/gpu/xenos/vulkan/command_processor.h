@@ -31,6 +31,7 @@
 #include <rex/utility.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/shader_constant_overrides.h"
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
@@ -911,6 +912,11 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   u64 current_float_constant_map_vertex_[4];
   u64 current_float_constant_map_pixel_[4];
+  /** gpu.xenos.pixel_shader_constant_overrides, parsed. */
+  ShaderConstantOverrides pixel_constant_overrides_;
+  /** The entry whose overrides are in the current pixel float constant buffer (null = none). */
+  const ShaderConstantOverrides::Entry* current_pixel_constant_override_ = nullptr;
+  ScopeGuard pixel_constant_overrides_watch_;
 
   SPIRVShaderTranslator::SystemConstants system_constants_;
 
