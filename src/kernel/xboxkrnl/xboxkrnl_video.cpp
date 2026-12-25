@@ -436,6 +436,12 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]] 
   for (u32 i = offset; i < 64; i++) {
     dwords[i] = xenos::BuildPacketType2();
   }
+
+  // frame_limit_at_vdswap: the game thread waits here, after its frame is
+  // queued, for the next frame slot, so it starts the next frame (and reads the
+  // controller) right after the swap slot instead of running frames ahead of
+  // the GPU.
+  kernel::GetCurrentState().PaceVdSwap();
 }
 
 void RegisterVideoExports(ModuleObject& module, TitleRuntime& runtime) {

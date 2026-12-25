@@ -43,6 +43,12 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
 
   /** Writes a GPU register for the guest. Any guest thread. */
   virtual void WriteRegister(u32 index, u32 value) = 0;
+
+  /**
+   * Waits on the game thread for the next frame slot, when the driver limits the title's frames
+   * there. The guest thread that swaps.
+   */
+  virtual void PaceVdSwap() {}
 };
 
 }  // namespace rex::gpu

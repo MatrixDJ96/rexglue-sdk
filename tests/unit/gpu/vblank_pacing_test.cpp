@@ -94,6 +94,13 @@ REX_TEST_CASE("The vblank interval follows the configured rate or the refresh ra
   CHECK(GetVblankIntervalTicks(0.0, 0.0, kFrequency) == kFrequency);
 }
 
+REX_TEST_CASE("A swap takes the refreshes its frame limit spans", "[gpu][vblank]") {
+  CHECK(GetVblanksPerSwap(60.0, 60.0) == 1);
+  CHECK(GetVblanksPerSwap(59.94, 30.0) == 2);
+  CHECK(GetVblanksPerSwap(60.0, 120.0) == 1);
+  CHECK(GetVblanksPerSwap(144.0, 60.0) == 2);
+}
+
 REX_TEST_CASE("A changed vblank interval restarts the schedule without a burst", "[gpu][vblank]") {
   rex::u64 last = 0;
   rex::u64 scheduled = 0;

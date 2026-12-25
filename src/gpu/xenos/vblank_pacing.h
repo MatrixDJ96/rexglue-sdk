@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 
 #include <rex/types.h>
 
@@ -31,6 +32,17 @@ inline u64 GetVblankIntervalTicks(f64 vblank_rate_hz, f64 refresh_rate_hz, u64 t
   const f64 rate_hz = vblank_rate_hz > 0.0 ? std::clamp(vblank_rate_hz, 1.0, 1000.0)
                                            : std::max(1.0, refresh_rate_hz);
   return std::max<u64>(1, static_cast<u64>(static_cast<f64>(tick_frequency) / rate_hz));
+}
+
+/**
+ * Returns how many refreshes of the display one swap takes: 1 for a frame limit equal to the
+ * refresh rate, 2 for half of it.
+ *
+ * @param refresh_hz The refresh rate of the display.
+ * @param frames_per_second The frame limit, above 0.
+ */
+inline u64 GetVblanksPerSwap(f64 refresh_hz, f64 frames_per_second) {
+  return static_cast<u64>(std::max(1.0, std::round(refresh_hz / frames_per_second)));
 }
 
 /**

@@ -250,4 +250,10 @@ void GraphicsSystem::WriteRegister(u32 index, u32 value) {
   }
 }
 
+void GraphicsSystem::PaceVdSwap() {
+  if (state_->xenos != nullptr) {
+    state_->xenos->PaceVdSwap();
+  }
+}
+
 }  // namespace rex::gpu

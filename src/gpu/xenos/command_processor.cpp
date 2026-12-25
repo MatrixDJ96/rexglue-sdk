@@ -25,7 +25,6 @@
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include <rex/chrono.h>
-#include "gpu/frame_schedule.h"
 #include "gpu/xenos/command_processor.h"
 #include "gpu/xenos/fable2/fable2_skinning.h"
 #include "gpu/xenos/fable2/fable2_terrain_tess.h"
@@ -1046,25 +1045,14 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
   return true;
 }
 
-void CommandProcessor::WaitForGuestFrameLimit() {
-  const f64 limit = GetXenosSettings().guest_frame_limit.Get();
-  const auto now = std::chrono::steady_clock::now();
-  if (limit <= 0.0) {
-    next_guest_frame_ = now;
-    return;
-  }
-  // At least 1 frame per second, so that a shutdown never waits longer than that.
-  next_guest_frame_ = GetNextFrameTime(next_guest_frame_, std::max(limit, 1.0), now);
-  if (next_guest_frame_ > now) {
-    rex::platform::SleepFor(next_guest_frame_ - now);
-  }
-}
-
 bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
                                                   [[maybe_unused]] u32 packet, u32 count) {
   REX_PROFILE_SCOPE("gpu");
 
-  WaitForGuestFrameLimit();
+  // With frame_limit_at_vdswap the game thread is paced in VdSwap instead.
+  if (!GetXenosSettings().frame_limit_at_vdswap.Get()) {
+    graphics_system_->PaceGuestSwap(frame_limiter_);
+  }
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   {

@@ -31,6 +31,7 @@
 #include <rex/types.h>
 #include <rex/xenos/register.h>
 #include <rex/settings_registry.h>
+#include "gpu/xenos/frame_limiter.h"
 #include "gpu/xenos/host/graphics_provider.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/host/xenos_presentation.h"
@@ -85,6 +86,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   void EnableReadPointerWriteBack(u32 address, u32 block_size_log2) override;
   u32 ReadRegister(u32 index) override;
   void WriteRegister(u32 index, u32 value) override;
+  void PaceVdSwap() override;
 
   ::rex::gpu::Presenter* GetHostPresenter() const {
     return presentation_ ? presentation_->GetPresenter() : nullptr;
@@ -97,6 +99,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
    * @param is_responsible True when the caller is responsible for the recovery.
    */
   void OnHostGPULossFromAnyThread(bool is_responsible);
+
+  /** Applies the frame limit settings to a swap with the limiter of the calling thread. */
+  void PaceGuestSwap(FrameLimiter& limiter);
 
   /** Reports a finished swap to WaitForFrame. Command processor thread only. */
   void NotifySwap();
@@ -187,6 +192,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   std::condition_variable frame_signal_;
   u64 swap_count_ = 0;
   u64 swap_seen_ = 0;
+  FrameLimiter vdswap_limiter_; /**< The game thread's, for frame_limit_at_vdswap. */
 };
 
 }  // namespace rex::gpu
