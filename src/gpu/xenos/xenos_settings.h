@@ -147,6 +147,12 @@ class XenosSettings : public SettingOwner {
               "what was last uploaded and skip the copy for unchanged pages (and the reload of "
               "textures whose pages are all unchanged)",
               kRequiresRestart);
+  REX_SETTING(u32, wait_reg_mem_poll_us, 1000,
+              "Longest sleep, in microseconds, between polls while a WAIT_REG_MEM packet waits. A "
+              "long sleep makes the GPU command thread oversleep the counter it waits for (the "
+              "vblank counter ticks every 1 ms when the guest frame rate is unlocked). On "
+              "Windows the last 250 are a busy wait, so 250 or less never lets the CPU rest",
+              Range{1, 1000});
   REX_SETTING(bool, gpu_sync_at_frame_start, false,
               "At the start of each frame, wait until the GPU has finished all earlier work, so "
               "the GPU is never more than one frame behind");

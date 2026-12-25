@@ -1112,15 +1112,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
 
   bool matched = false;
   u32 attempts = 0;
-  const auto back_off = [&attempts] {
+  const u32 longest_sleep_us = GetXenosSettings().wait_reg_mem_poll_us.Get();
+  const auto back_off = [&attempts, longest_sleep_us] {
     constexpr u32 kYields = 16;
-    constexpr u32 kLongestSleepMicroseconds = 1000;
     if (attempts < kYields) {
       rex::platform::MaybeYield();
     } else {
       const u32 doublings = std::min<u32>(attempts - kYields, 5);
       rex::platform::SleepFor(
-          std::chrono::microseconds(std::min<u32>(kLongestSleepMicroseconds, 50u << doublings)));
+          std::chrono::microseconds(std::min<u32>(longest_sleep_us, 50u << doublings)));
     }
     ++attempts;
   };
