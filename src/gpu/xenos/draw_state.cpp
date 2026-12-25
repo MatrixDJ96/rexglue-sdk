@@ -117,6 +117,48 @@ D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive
   return bias;
 }
 
+bool IsFloat24PolygonOffsetAbsolute(const xenos::RegisterFile& regs) {
+  if (regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format !=
+          xenos::DepthRenderTargetFormat::kD24FS8 ||
+      !GetNormalizedDepthControl(regs).z_enable) {
+    return false;
+  }
+  auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
+  if (!pa_cl_clip_cntl.clip_disable && pa_cl_clip_cntl.ucp_ena &&
+      (pa_cl_clip_cntl.ucp_cull_only_ena ||
+       rex::BitCount(pa_cl_clip_cntl.ucp_ena) > kFloat24AbsolutePolygonOffsetMaxUserClipPlanes)) {
+    return false;
+  }
+  f32 polygon_offset_scale, polygon_offset;
+  GetPreferredFacePolygonOffset(regs, IsPrimitivePolygonal(regs), polygon_offset_scale,
+                                polygon_offset);
+  return polygon_offset != 0.0f;
+}
+
+f32 GetFloat24AbsolutePolygonOffsetNdcZ(const xenos::RegisterFile& regs,
+                                        const HostViewport& viewport_info) {
+  f32 polygon_offset_scale, polygon_offset;
+  GetPreferredFacePolygonOffset(regs, IsPrimitivePolygonal(regs), polygon_offset_scale,
+                                polygon_offset);
+  // Host NDC Z [0, 1] maps to [z_min, z_max]. Direct3D 12 needs z_min <= z_max,
+  // so a reversed guest range is swapped and flipped through ndc_scale /
+  // ndc_offset there, but Vulkan keeps it reversed (allow_reverse_z), and
+  // then the host depth decreases as the NDC Z increases - so the signed range
+  // is used. With host render targets, the guest [0, 1] float24 range is stored
+  // as [0, 0.5] (full_float24_in_0_to_1).
+  f32 host_z_range = viewport_info.z_max - viewport_info.z_min;
+  if (host_z_range == 0.0f || std::isnan(host_z_range)) {
+    return 0.0f;
+  }
+  return polygon_offset * 0.5f / host_z_range;
+}
+
+std::array<std::array<f32, 4>, 2> GetGuestDepthClipPlanes(const xenos::RegisterFile& regs) {
+  // Direct3D clip space: 0 <= Z <= W. OpenGL: -W <= Z <= W.
+  bool dx_clip_space = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().dx_clip_space_def != 0;
+  return {{{0.0f, 0.0f, 1.0f, dx_clip_space ? 0.0f : 1.0f}, {0.0f, 0.0f, -1.0f, 1.0f}}};
+}
+
 bool IsPixelShaderNeededWithRasterization(const Shader& shader, const xenos::RegisterFile& regs,
                                           bool include_memory_export) {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
