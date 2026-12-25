@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
 
@@ -68,7 +69,8 @@ struct AudioSystem::State {
   u32 out_samples = 0;
   u32 out_pos = 0;
   u32 out_channels = 0;
-  bool pad = false;
+  /** The last period mixed no frame at all. */
+  bool silent = false;
   MoveOnlyFunction<void(u32)> mix_period;
 
   std::array<MixSlot, kMaxStreams> mix_slots;
@@ -193,7 +195,6 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
         generations[i] = slot.generation;
         if (slot.queue.empty()) {
           s.underruns.fetch_add(1);
-          s.pad = true;
           continue;
         }
         taken[i] = slot.queue.front();
@@ -256,6 +257,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       MixStereo(s.out.data(), s.planar.data(), rex::apu::kAudioChannelSamples, StereoWeights{},
                 constant_gain);
     }
+    s.silent = std::ranges::none_of(have, std::identity{});
     s.out_channels = out_channels;
     s.out_samples = out_channels * rex::apu::kAudioChannelSamples;
     s.out_pos = 0;
@@ -265,7 +267,6 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
     return rex::apu::AudioFill([this](std::span<f32> samples, u32 channels) {
       State& s = *state_;
       std::lock_guard lock(s.mix_mutex);
-      s.pad = false;
       size_t done = 0;
       while (done < samples.size()) {
         if (s.out_pos >= s.out_samples || s.out_channels != channels) {
@@ -275,6 +276,10 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
         std::copy_n(s.out.data() + s.out_pos, count, samples.data() + done);
         done += count;
         s.out_pos += static_cast<u32>(count);
+      }
+      if (s.silent) {
+        // The rest of a silent period would only delay the next frame.
+        s.out_pos = s.out_samples;
       }
     });
   };

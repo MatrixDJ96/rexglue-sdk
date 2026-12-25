@@ -32,7 +32,7 @@ using AudioFrame = std::span<const f32, kAudioFrameSamples>;
 struct AudioStats {
   u32 open_streams = 0;
   u32 queued_frames = 0;
-  u64 underruns = 0;  /**< Periods where an open stream had nothing queued. */
+  u64 underruns = 0;  /**< Mixes that found nothing queued in an open stream. */
   u32 latency_us = 0; /**< Time from Submit to the device, averaged over the last second. */
 };
 

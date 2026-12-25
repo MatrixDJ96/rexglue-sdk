@@ -701,6 +701,23 @@ REX_TEST_CASE("the device gets exactly the samples it asks for", "[apu]") {
   });
 }
 
+REX_TEST_CASE("a frame after an underrun plays from the next request", "[apu]") {
+  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+    auto stream = audio.OpenStream([] {});
+    REQUIRE(stream);
+    g_device.pull.SetRequest(100);
+    REQUIRE(WaitFor([&] { return audio.GetStats().underruns >= 2; }));
+    g_device.pull.SetPaused(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    (void)g_device.Take();
+    REQUIRE(audio.Submit(*stream, Constant(0.1f)));
+    g_device.pull.SetPaused(false);
+    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 1; }));
+    CHECK(Near(At(g_device.Take().front(), 6, 0, 0), 0.1f, 1e-5f));
+    audio.CloseStream(*stream);
+  });
+}
+
 REX_TEST_CASE("streams are limited and queues are bounded", "[apu]") {
   Run({{"apu.driver", "none"}, {"apu.max_queued_frames", "4"}}, [](rex::apu::IAudioSystem& audio) {
     std::vector<rex::apu::AudioStreamID> streams;
