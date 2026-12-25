@@ -927,6 +927,21 @@ bool SelectsKillCondition(const std::vector<u32>& words) {
   return false;
 }
 
+/** Counts the float multiplications by the constant. */
+u32 CountMultipliesBy(const std::vector<u32>& words, float value) {
+  std::set<u32> constants;
+  u32 multiplies = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto opcode = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (opcode == spv::OpConstant && words[i + 3] == std::bit_cast<u32>(value)) {
+      constants.insert(words[i + 2]);
+    } else if (opcode == spv::OpFMul && constants.contains(words[i + 4])) {
+      ++multiplies;
+    }
+  }
+  return multiplies;
+}
+
 }  // namespace
 
 REX_TEST_CASE("A scalar kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
@@ -1040,6 +1055,19 @@ REX_TEST_CASE("RT0 output is multiplied by the source alpha for a MIN or MAX sou
   CHECK(CountOpcode(TranslateColor0Premultiplied(true, false), spv::OpFMul) == plain + 3);
   CHECK(CountOpcode(TranslateColor0Premultiplied(false, true), spv::OpFMul) == plain + 1);
   CHECK(CountOpcode(TranslateColor0Premultiplied(true, true), spv::OpFMul) == plain + 4);
+}
+
+REX_TEST_CASE("A pixel shader depth is halved for a float24 host depth buffer", "[gpu]") {
+  // max oDepth.x, r0, r0.
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] =
+      std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth) | (1 << 15) | (0b0001 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  CHECK(CountMultipliesBy(Translate(ucode), 0.5f) == 1);
+  // The interlock keeps guest depth.
+  CHECK(CountMultipliesBy(Translate(ucode, rex::xenos::ShaderType::kPixel, true), 0.5f) == 0);
 }
 
 REX_TEST_CASE("Only host render target modifications ask for sample rate shading", "[gpu]") {
