@@ -6034,8 +6034,16 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.flags != flags;
   system_constants_.flags = flags;
 
-  if (flags & (SPIRVShaderTranslator::kSysFlagVertexIndexLoad |
-               SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad)) {
+  // Index buffer address for loading in the shaders. A plain vertex shader (no point or rectangle
+  // expansion) reads it only for kSysFlagVertexIndexLoad - the host index buffer supplies its
+  // indices otherwise - so leave the old value there: with it changing on nearly every indexed
+  // draw, it alone kept the system constants from being reused between draws.
+  const bool index_load_address_read =
+      (flags & SPIRVShaderTranslator::kSysFlagVertexIndexLoad) ||
+      ((flags & SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad) &&
+       primitive_processing_result.host_vertex_shader_type !=
+           Shader::HostVertexShaderType::kVertex);
+  if (index_load_address_read) {
     dirty |=
         system_constants_.vertex_index_load_address != primitive_processing_result.guest_index_base;
     system_constants_.vertex_index_load_address = primitive_processing_result.guest_index_base;
