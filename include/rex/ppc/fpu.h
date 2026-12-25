@@ -824,6 +824,38 @@ template <bool NonJava>
   return Exp2Estimate(v);
 }
 
+/**
+ * SIMD exp2 estimate (~12-bit precision, matching PPC vexptefp spec), for vexptefp and vexptefp128
+ * in the fast mode.
+ *
+ * Algorithm: exp2(x) = 2^n * poly(f), where n = floor(x), f = x - n.
+ * 2^n is built from exponent bits, so n is clamped to the normal range
+ * [-126, 127] and out-of-range inputs are patched afterwards: results below
+ * 2^-126 flush to 0 (x < -126, including -inf), x >= 128 gives +inf (the
+ * unclamped bits gave garbage or ~0 there, and +-inf gave NaN), and NaN
+ * inputs pass through.
+ *
+ * @return The exp2 estimate of each lane.
+ */
+[[nodiscard]] inline simde__m128 Exp2EstimateFast(simde__m128 x) noexcept {
+  simde__m128 n = simde_mm_round_ps(x, SIMDE_MM_FROUND_TO_NEG_INF | SIMDE_MM_FROUND_NO_EXC);
+  const simde__m128 f = simde_mm_sub_ps(x, n);
+  n = simde_mm_max_ps(simde_mm_min_ps(n, simde_mm_set1_ps(127.0f)), simde_mm_set1_ps(-126.0f));
+  // 4th-order minimax polynomial for 2^f, f in [0,1), ~12-bit accuracy
+  simde__m128 p = simde_mm_set1_ps(1.8775767e-3f);
+  for (const f32 coefficient : {8.9893397e-3f, 5.5826318e-2f, 2.4015361e-1f, 6.9315308e-1f, 1.0f}) {
+    p = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(coefficient));
+  }
+  // Construct 2^n by adding n to the IEEE 754 exponent bias and shifting into place
+  const simde__m128i exp_bits = simde_mm_slli_epi32(
+      simde_mm_add_epi32(simde_mm_cvttps_epi32(n), simde_mm_set1_epi32(127)), 23);
+  simde__m128 r = simde_mm_mul_ps(p, simde_mm_castsi128_ps(exp_bits));
+  r = simde_mm_andnot_ps(simde_mm_cmplt_ps(x, simde_mm_set1_ps(-126.0f)), r);
+  r = simde_mm_blendv_ps(r, simde_mm_castsi128_ps(detail::Set(kInfinity32)),
+                         simde_mm_cmpge_ps(x, simde_mm_set1_ps(128.0f)));
+  return simde_mm_blendv_ps(r, x, simde_mm_cmpunord_ps(x, x));
+}
+
 }  // namespace simd
 
 }  // namespace rex::ppc
