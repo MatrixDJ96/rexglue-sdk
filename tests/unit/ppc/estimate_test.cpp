@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -240,4 +242,29 @@ REX_TEST_CASE("The vector estimates take a denormal operand at its value when VS
       CHECK(host[3 - i] == expected.out[i]);
     }
   }
+}
+
+REX_TEST_CASE("The fast Exp2Estimate stays close to 2^x and in range", "[ppc][estimate]") {
+  const auto estimate = [](f32 x) {
+    alignas(16) f32 out[4];
+    simde_mm_store_ps(out, rex::ppc::simd::Exp2EstimateFast(simde_mm_set_ps(1.0f, x, 0.5f, x)));
+    CHECK(std::bit_cast<u32>(out[0]) == std::bit_cast<u32>(out[2]));
+    CHECK(out[3] == 2.0f);
+    return out[0];
+  };
+  for (f32 x = -126.0f; x < 128.0f; x += 0.37f) {
+    CAPTURE(x);
+    const f64 exact = std::exp2(static_cast<f64>(x));
+    CHECK(std::abs(estimate(x) - exact) <= exact * 0x1p-12);
+  }
+  constexpr f32 kInfinity = std::numeric_limits<f32>::infinity();
+  for (const f32 x : {-126.5f, -127.0f, -200.0f, -1e30f, -kInfinity}) {
+    CAPTURE(x);
+    CHECK(estimate(x) == 0.0f);
+  }
+  for (const f32 x : {128.0f, 1000.0f, 1e30f, kInfinity}) {
+    CAPTURE(x);
+    CHECK(estimate(x) == kInfinity);
+  }
+  CHECK(std::isnan(estimate(std::numeric_limits<f32>::quiet_NaN())));
 }
