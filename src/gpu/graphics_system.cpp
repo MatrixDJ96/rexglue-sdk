@@ -47,13 +47,15 @@ bool GraphicsSystem::HasXenos() const {
 }
 
 void GraphicsSystem::ReportFrame() {
-  state_->CountFrame();
+  state_->CountFrames(1);
+  state_->CountPresent();
 }
 
 rex::gpu::FrameStats GraphicsSystem::GetFrameStats() const {
   std::lock_guard lock(state_->stats_mutex);
   rex::gpu::FrameStats stats;
   stats.frame_count = state_->frame_count;
+  stats.present_count = state_->present_count;
   const auto now = std::chrono::steady_clock::now();
   size_t recent = 0;
   std::chrono::steady_clock::time_point first = now;
@@ -84,14 +86,19 @@ std::optional<SwapColorGrade> GraphicsSystem::GetColorGrade() const {
   return GetSwapColorGrade();
 }
 
-void GraphicsSystem::State::CountFrame() {
+void GraphicsSystem::State::CountFrames(u32 frames) {
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(stats_mutex);
-  ++frame_count;
-  frame_times.push_back(now);
+  frame_count += frames;
+  frame_times.insert(frame_times.end(), frames, now);
   while (!frame_times.empty() && now - frame_times.front() > kStatsWindow) {
     frame_times.pop_front();
   }
+}
+
+void GraphicsSystem::State::CountPresent() {
+  std::lock_guard lock(stats_mutex);
+  ++present_count;
 }
 
 void GraphicsSystem::State::WarnNoXenos(const char* what) {

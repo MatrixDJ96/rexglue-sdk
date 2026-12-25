@@ -32,7 +32,9 @@ namespace rex::gpu {
 struct GraphicsSystem::State {
   explicit State(GraphicsSystem& owner_system) : owner(owner_system) {}
 
-  void CountFrame();
+  void CountFrames(u32 frames);
+
+  void CountPresent();
 
   void PresentLoop(const std::stop_token& stop);
 
@@ -53,6 +55,7 @@ struct GraphicsSystem::State {
   mutable std::mutex stats_mutex;
   std::deque<std::chrono::steady_clock::time_point> frame_times;
   u64 frame_count = 0;
+  u64 present_count = 0;
 
   std::mutex hook_mutex;
   MoveOnlyFunction<void(IOverlayRenderer&)> overlay_hook;

@@ -26,6 +26,7 @@ inline constexpr memory::Tag kGPU{3};
 
 struct FrameStatus {
   bool new_frame = false; /**< The title finished a frame since the last call. */
+  u32 skipped_frames = 0; /**< Further frames it finished since then, which are never presented. */
 };
 
 class IXenosGraphicsDriver;
@@ -89,8 +90,12 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
    */
   [[nodiscard]] virtual bool BeginPresent() = 0;
 
-  /** Finishes the present started by a BeginPresent that returned true. */
-  virtual void EndPresent() = 0;
+  /**
+   * Finishes the present started by a BeginPresent that returned true.
+   *
+   * @return True when the image reached the window. FrameStats counts only those.
+   */
+  virtual bool EndPresent() = 0;
 };
 
 }  // namespace rex::gpu

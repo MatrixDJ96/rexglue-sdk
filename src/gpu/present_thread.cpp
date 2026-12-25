@@ -41,7 +41,7 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
   while (!stop.stop_requested()) {
     const rex::gpu::FrameStatus status = driver->WaitForFrame(kFrameWaitMs);
     if (status.new_frame) {
-      CountFrame();
+      CountFrames(1 + status.skipped_frames);
     }
 
     bool resize = false;
@@ -68,7 +68,9 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
         overlay_hook(*driver);
       }
     }
-    driver->EndPresent();
+    if (driver->EndPresent()) {
+      CountPresent();
+    }
 
     const f64 limit = owner.GetSettings().frame_limit.Get();
     const auto now = std::chrono::steady_clock::now();

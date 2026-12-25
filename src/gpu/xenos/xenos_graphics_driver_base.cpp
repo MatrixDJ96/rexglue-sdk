@@ -107,10 +107,8 @@ void XenosGraphicsDriverBase::RenderOverlays(ImDrawData& draw_data) {
   }
 }
 
-void XenosGraphicsDriverBase::EndPresent() {
-  if (presentation_) {
-    presentation_->Present();
-  }
+bool XenosGraphicsDriverBase::EndPresent() {
+  return presentation_ && presentation_->Present();
 }
 
 bool XenosGraphicsDriverBase::IsVSyncEnabled() const {
@@ -280,7 +278,9 @@ FrameStatus XenosGraphicsDriverBase::WaitForFrame(u32 timeout_ms) {
   frame_signal_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
                          [this] { return swap_count_ != swap_seen_; });
   FrameStatus status;
-  status.new_frame = swap_count_ != swap_seen_;
+  const u64 finished = swap_count_ - swap_seen_;
+  status.new_frame = finished != 0;
+  status.skipped_frames = finished > 1 ? static_cast<u32>(finished - 1) : 0;
   swap_seen_ = swap_count_;
   return status;
 }
