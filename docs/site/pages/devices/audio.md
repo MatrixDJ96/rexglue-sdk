@@ -12,7 +12,7 @@ The audio system plays through the driver that `apu.driver` selects. The result 
 
 | Program | `apu.driver` names a driver | `apu.driver` is `none`, or no audio driver is available |
 |---|---|---|
-| Requires audio | Plays through the driver. | Startup fails. |
+| Requires audio | Plays through the driver. | Logs a warning. The mixer runs on its own clock and no sound plays. |
 | Does not require audio | Loads no driver. The mixer runs on its own clock, no device opens and no sound plays. | The same. |
 
 See [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the audio driver module.

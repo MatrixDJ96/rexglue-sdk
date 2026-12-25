@@ -320,7 +320,7 @@ Each system has a setting that lists its drivers. The app turns the names into d
 | Driver type | Setting | Driver module loads | When no driver starts |
 |---|---|---|---|
 | Graphics | `gpu.driver` | When the app requires a graphics family | `App::Init` fails. |
-| Audio | `apu.driver` | When the app requires audio | The audio system logs a warning with the cause, and `App::Init` fails with "no audio driver is available". An app that does not require audio starts no audio driver. |
+| Audio | `apu.driver` | When the app requires audio | The audio system logs a warning with the cause, and the app runs without sound. An app that does not require audio starts no audio driver. |
 | Input | `hid.drivers` | Always, when `rexhid` is in the module list | Each name that fails logs a warning. `App::Init` fails with "no input driver started, and the app needs input" when none started and the app requires input. |
 | UI | `ui.driver` | When the app requires a UI | The UI system logs a warning with the cause, and `App::Init` fails with "no UI driver is available". An app that does not require a UI starts no UI driver. |
 
@@ -331,7 +331,7 @@ Each system has a setting that lists its drivers. The app turns the names into d
 | Field | Purpose |
 |---|---|
 | `graphics_family` | `kXenos` requires a Xenos graphics driver. `kNone` starts no graphics driver. |
-| `audio` | Requires an audio driver. |
+| `audio` | Starts an audio driver. The app runs without sound when none starts. |
 | `input` | Requires at least one input driver. |
 | `ui` | Requires a UI driver with a display and an open window. |
 
@@ -361,7 +361,7 @@ The file name has a postfix for the build configuration, which is `d` for Debug,
 | Linux | `librexapu-sdl3d.so` |
 | macOS | `librexapu-sdl3d.dylib` |
 
-- A missing system library fails `rex::Init` with `module 'rexhid' not found in` and the folders it searched. A missing driver module logs the same text as a warning, and the system that needs the driver then fails in `Init`.
+- A missing system library fails `rex::Init` with `module 'rexhid' not found in` and the folders it searched. A missing driver module logs the same text as a warning, and the system that needs the driver then fails in `Init`, except the audio system, which runs without sound.
 - The loader accepts a module by the names and versions of the interfaces it serves and requires, not by its SDK build. See [Versions and Builds](#versions-and-builds).
 
 ## Versions and Builds

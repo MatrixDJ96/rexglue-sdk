@@ -1041,6 +1041,7 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
 
   bool needs_ui = false;
   bool needs_audio = false;
+  std::string audio_driver = "order_audio";
   bool dirty = false;
 
   rex::Result<void> Start() {
@@ -1073,7 +1074,7 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     REX_TRY_VOID(
         GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "order_input"));
-    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_audio"));
+    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, audio_driver));
     if (dirty) {
       REX_TRY_VOID(GetAudio().GetSettings().mute.SetText(rex::SettingLayer::kTitle, "true"));
     }
@@ -1142,6 +1143,18 @@ REX_TEST_CASE("a system that fails to init is stopped once and the earlier ones 
   const std::vector<std::string> expected = {"init input",  "init audio",     "init ui",
                                              "shutdown ui", "shutdown audio", "shutdown input"};
   CHECK(g_events == expected);
+}
+
+REX_TEST_CASE("an app that requires audio runs without an audio driver", "[app][app][modules]") {
+  g_events.clear();
+  OrderApp app;
+  app.needs_audio = true;
+  app.audio_driver = "none";
+  app.dirty = true;
+  REQUIRE(app.Start());
+  CHECK(app.GetAudio().GetStats().open_streams == 1);
+  app.Finish();
+  CHECK(g_events == std::vector<std::string>{"init input", "shutdown input"});
 }
 
 REX_TEST_CASE("a second app in one process starts from default systems", "[app][app][modules]") {

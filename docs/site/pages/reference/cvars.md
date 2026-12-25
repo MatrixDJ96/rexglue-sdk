@@ -102,7 +102,7 @@ Every program has these settings. Declared by [`AudioSettings`](../devices/audio
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `apu.driver` | `string` | `"sdl3"` | init only | Audio driver, `sdl3` or `none`. The driver loads only for an app that requires audio. `none` plays no sound and fails in an app that requires audio, such as a `TitleApp`. |
+| `apu.driver` | `string` | `"sdl3"` | init only | Audio driver, `sdl3` or `none`. The driver loads only for an app that requires audio. `none` plays no sound. |
 | `apu.mute` | `bool` | `false` |  | Mute. |
 | `apu.mute_unfocused` | `bool` | `false` |  | Mute while the window has no focus. |
 | `apu.gain` | `f64` | `1.0` |  | Output gain as a factor. 0.0 to 4.0. |
