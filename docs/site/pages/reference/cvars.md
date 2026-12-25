@@ -208,6 +208,9 @@ Copies of GPU results back to guest memory, for games that read what they render
 | `gpu.xenos.readback_resolve` | `string` | `"none"` |  | Copies the result of each render to texture resolve back to guest memory, for games that read it. `none` is off. `fast` and `some` read the result one frame late without waiting for the GPU, and `some` copies less often. `full` waits for the GPU and copies every resolve, which is slow. See [Readback Settings](#readback-settings). |
 | `gpu.xenos.readback_memexport` | `bool` | `true` |  | Copies data that shaders write with memory export back to guest memory, which keeps guest memory coherent and costs GPU and CPU synchronization. See [Readback Settings](#readback-settings). |
 | `gpu.xenos.readback_memexport_fast` | `bool` | `true` |  | Use the fast double buffered memexport readback when possible. It falls back to the full synchronous readback. |
+| `gpu.xenos.terrain_tess_cpu` | `bool` | `false` |  | Compute the terrain tessellation factors of Fable II on the CPU, so that the title does not wait for the GPU to read them back. |
+| `gpu.xenos.skinning_cpu` | `bool` | `false` |  | Compute the memory export skinning of Fable II on the CPU, so that the title does not wait for the GPU to read it back. |
+| `gpu.xenos.memexport_skip_cpu_computed` | `bool` | `false` |  | Do not run a draw on the GPU when `terrain_tess_cpu` or `skinning_cpu` computed all of its output. |
 | `gpu.xenos.readback_resolve_half_pixel_offset` | `bool` | `false` |  | With draw resolution scaling active, sample from the center of each scaled block when a resolve readback scales down. |
 
 #### Shaders and Caches

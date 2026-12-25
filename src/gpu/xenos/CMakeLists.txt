@@ -7,6 +7,8 @@ set(REXGPU_XENOS_BASE_SOURCES
     command_processor.cpp
     draw_extent_estimator.cpp
     draw_state.cpp
+    fable2/fable2_skinning.cpp
+    fable2/fable2_terrain_tess.cpp
     index_conversion.cpp
     primitive_processor.cpp
     pipeline/render_target/cache.cpp

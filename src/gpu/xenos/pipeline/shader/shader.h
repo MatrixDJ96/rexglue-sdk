@@ -710,6 +710,8 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   /** Microcode disassembly in D3D format. Empty when analyzed without disassembly. */
   const std::string& GetUcodeDisassembly() const { return ucode_disassembly_; }
 
+  const std::vector<VertexBinding>& GetVertexBindings() const { return vertex_bindings_; }
+
   const std::vector<TextureBinding>& GetTextureBindings() const { return texture_bindings_; }
 
   const ConstantRegisterMap& GetConstantRegisterMap() const { return constant_register_map_; }

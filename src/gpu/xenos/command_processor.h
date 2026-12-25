@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <thread>
 #include <string>
@@ -396,6 +397,16 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   ReadbackResolveMode GetReadbackResolveMode(bool legacy_readback_resolve_enabled) const;
   bool IsReadbackMemexportEnabled() const;
+  /**
+   * If the vertex shader is one of Fable II's memexport shaders that only read
+   * data the CPU wrote (terrain tessellation factors, skinning), computes its
+   * output into guest memory and returns the range written; its memexport result
+   * then doesn't have to be read back. The CPU writes through the physical
+   * mapping, which doesn't fire the write watches: a caller that doesn't run the
+   * draw on the GPU must invalidate the GPU's copy of that range itself. Returns
+   * nullopt, having written nothing, otherwise.
+   */
+  std::optional<PhysicalRange> ComputeMemexportOnCPU(const Shader& vertex_shader) const;
 
   TitleInfo title_info_;
   IPhysicalMemory& physical_memory_;

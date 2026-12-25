@@ -2169,16 +2169,45 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
 
   bool surface_pitch_is_zero = regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch == 0;
 
+  memexport_ranges_.clear();
+
   auto vertex_shader = static_cast<D3D12Shader*>(GetActiveVertexShader());
   if (!vertex_shader) {
     return false;
   }
   pipeline_cache_->AnalyzeShaderUCode(*vertex_shader);
   bool memexport_used_vertex = vertex_shader->GetMemExportEMWritten() != 0;
+  if (memexport_used_vertex) {
+    draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
+  }
+  // These memexport shaders only read data the CPU wrote, so the CPU can give the guest their
+  // output directly. The wait to read the result back is skipped, and the draw itself too if that's
+  // all it does (memexport_skip_cpu_computed, below).
+  const std::optional<PhysicalRange> memexport_cpu_range =
+      memexport_used_vertex ? ComputeMemexportOnCPU(*vertex_shader) : std::nullopt;
 
   bool primitive_polygonal = draw_state::IsPrimitivePolygonal(regs);
   bool is_rasterization_done =
       draw_state::IsRasterizationPotentiallyDone(regs, primitive_polygonal);
+  // A memexport-only draw whose whole output the CPU has written: running it would only write the
+  // same bytes again. The CPU wrote through the physical mapping, which doesn't trigger the write
+  // watches, so the GPU's copy of the range is invalidated here instead; the draws that read the
+  // output upload the CPU's result.
+  if (memexport_cpu_range && !is_rasterization_done && !memexport_ranges_.empty() &&
+      GetXenosSettings().memexport_skip_cpu_computed.Get() &&
+      std::ranges::all_of(memexport_ranges_, [&](const draw_state::MemExportRange& range) {
+        const u64 start = static_cast<u64>(range.base_address_dwords) << 2;
+        return start >= memexport_cpu_range->address &&
+               start + range.size_bytes <=
+                   static_cast<u64>(memexport_cpu_range->address) + memexport_cpu_range->length;
+      })) {
+    {
+      auto lock = shared_memory_->AcquireLock();
+      shared_memory_->OnPhysicalWrite(*memexport_cpu_range, true);
+    }
+    InvalidateAllVertexBufferResidency();
+    return true;
+  }
   if (surface_pitch_is_zero && is_rasterization_done) {
     return true;
   }
@@ -2331,10 +2360,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   // Must not call anything that can change the descriptor heap from now on.
 
-  memexport_ranges_.clear();
-  if (memexport_used_vertex) {
-    draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
-  }
   if (memexport_used_pixel) {
     draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
   }
@@ -2530,7 +2555,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
       // Stream constants can be invalid or dynamic, so destinations may be unknown.
       shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
     }
-    if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
+    if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty() &&
+        (!memexport_cpu_range || memexport_used_pixel)) {
       u32 memexport_total_size = 0;
       for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
         memexport_total_size += memexport_range.size_bytes;

@@ -99,6 +99,17 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");
+  REX_SETTING(bool, terrain_tess_cpu, false,
+              "Compute Fable II's terrain tessellation factors on the CPU so the memexport draw "
+              "does not wait for the GPU every frame");
+  REX_SETTING(bool, skinning_cpu, false,
+              "Compute Fable II's memexport skinning on the CPU so the draw does not wait for "
+              "the GPU every frame");
+  REX_SETTING(bool, memexport_skip_cpu_computed, false,
+              "Don't run memexport-only draws whose whole output the CPU has already written to "
+              "guest memory (Fable II's terrain tessellation and skinning with terrain_tess_cpu "
+              "/ skinning_cpu); the draws reading that output upload it from guest memory "
+              "instead");
   REX_SETTING(
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
