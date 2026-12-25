@@ -297,6 +297,7 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 |---|---|---|---|---|
 | `gpu.vulkan.async_skip_incomplete_frames` | `bool` | `true` |  | Skip presenting frames that skipped draws whose pipelines were still being created. |
 | `gpu.vulkan.submit_on_primary_buffer_end` | `bool` | `true` |  | Submit the command buffer when a PM4 primary buffer ends. |
+| `gpu.vulkan.async_submit` | `bool` | `false` | requires restart | Replay recorded GPU commands into Vulkan and submit them on a separate thread, so the driver's command recording cost leaves the GPU command processor thread. |
 | `gpu.vulkan.dynamic_rendering` | `bool` | `true` |  | Use VK_KHR_dynamic_rendering when supported. |
 | `gpu.vulkan.tessellation_wireframe` | `bool` | `false` |  | Render tessellation as wireframe. |
 | `gpu.vulkan.force_expand_point_sprites_in_vs` | `bool` | `false` | init only | Expand point sprites in the vertex shader even when geometry shaders are available. |

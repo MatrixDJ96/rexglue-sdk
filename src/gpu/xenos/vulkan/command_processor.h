@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <climits>
 #include <cstdint>
 #include <deque>
@@ -46,6 +47,7 @@
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_provider.h"
 #include "gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h"
+#include "gpu/xenos/host/work_thread.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
@@ -309,6 +311,32 @@ class VulkanCommandProcessor : public CommandProcessor {
     VkCommandBuffer buffer;
   };
 
+  /**
+   * Submission worker (gpu.vulkan.async_submit). The command processor records each submission into
+   * deferred command buffers. The worker thread replays the published part into the submission's
+   * Vulkan command buffer while recording continues (the driver's vkCmd* cost leaves the command
+   * processor thread), and submits it once the submission has ended. Submission numbering and all
+   * completion bookkeeping stay on the command processor thread; anything that waits for a
+   * submission first waits until the worker has submitted it (WaitForSubmitted).
+   */
+  struct HostSubmission {
+    CommandBuffer command_buffer = {};
+    /** Slot of the timestamp ring, or UINT32_MAX without GPU timing. */
+    u32 timestamp_slot = UINT32_MAX;
+    u64 index = 0;
+    VkFence fence = VK_NULL_HANDLE;
+    std::vector<VkSemaphore> wait_semaphores;
+    std::vector<VkPipelineStageFlags> wait_stage_masks;
+  };
+
+  /** A part of a submission for the worker. */
+  struct SubmitJob {
+    std::unique_ptr<DeferredCommandBuffer> deferred;
+    HostSubmission submission;
+    bool is_begin = false;
+    bool is_end = false;
+  };
+
   struct SparseBufferBind {
     VkBuffer buffer;
     size_t bind_offset;
@@ -445,6 +473,22 @@ class VulkanCommandProcessor : public CommandProcessor {
    * @return True when the submission completed, otherwise it stays open.
    */
   bool EndSubmission(bool is_swap);
+  /** Takes a command buffer for the open submission, unless it has one already. */
+  bool AcquireSubmissionCommandBuffer();
+  /** Resets the pool of a command buffer and begins recording it. */
+  bool BeginHostCommandBuffer(const HostSubmission& submission) const;
+  bool EndHostCommandBuffer(const HostSubmission& submission) const;
+  VkResult SubmitHostSubmission(const HostSubmission& submission, bool with_commands) const;
+  /**
+   * Publishes the recorded commands of the open submission, waking the worker, if enough has
+   * accumulated. Called between draws, when all recorded commands are complete.
+   */
+  void PublishSubmitJob();
+  void PushSubmitJob(bool is_end);
+  /** Replays what's published, and if the submission has ended, submits it. Runs on the worker. */
+  void ProcessSubmitJob(SubmitJob& job);
+  /** Blocks until the worker has submitted `submission` (and every earlier one). */
+  void WaitForSubmitted(u64 submission) const;
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionFenceAndDeviceLoss(GetCurrentSubmission());
     return !submission_open_ && submissions_in_flight_fences_.empty();
@@ -566,6 +610,19 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<CommandBuffer> command_buffers_writable_;
   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
   DeferredCommandBuffer deferred_command_buffer_;
+  /** The command buffer of the open submission, once one is acquired. */
+  HostSubmission host_submission_;
+  /** Whether the worker has received a part of the open submission. */
+  bool host_submission_begun_ = false;
+  u32 submit_publishes_since_wake_ = 0;
+  /** Highest submission the worker has passed to vkQueueSubmit. */
+  std::atomic<u64> submissions_submitted_ = 0;
+  /** Set when a submission failed on the worker, so its fence is never signaled. */
+  std::atomic<bool> submit_device_lost_ = false;
+  /** Worker-side state. Whether the current submission recorded without errors. */
+  bool host_recording_ok_ = false;
+  /** Null when the command processor thread submits. */
+  std::unique_ptr<WorkThread<SubmitJob>> submit_worker_;
 
   std::vector<VkSparseMemoryBind> sparse_memory_binds_;
   std::vector<SparseBufferBind> sparse_buffer_binds_;

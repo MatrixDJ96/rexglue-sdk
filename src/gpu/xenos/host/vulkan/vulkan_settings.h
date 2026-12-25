@@ -42,6 +42,10 @@ class VulkanSettings : public SettingOwner {
               "created");
   REX_SETTING(bool, submit_on_primary_buffer_end, true,
               "Submit command buffer when PM4 primary buffer ends");
+  REX_SETTING(bool, async_submit, false,
+              "Replay recorded GPU commands into Vulkan and submit them on a separate thread, so "
+              "the driver's command recording cost leaves the GPU command processor thread",
+              kRequiresRestart);
   REX_SETTING(bool, dynamic_rendering, true,
               "Use VK_KHR_dynamic_rendering when the device supports it, render passes otherwise");
   REX_SETTING(i32, pipeline_creation_threads, -1,
