@@ -106,6 +106,11 @@ class XenosSettings : public SettingOwner {
               "pixels would arrive scrambled, so a game can only be reusing the memory, not the "
               "picture. Each render target then keeps its own previous contents instead. Copies "
               "to and from 4x multisampled views, which Direct3D 9 uses for clearing, are kept");
+  REX_SETTING(bool, edram_forward_4x_clears, false,
+              "Apply Direct3D 9 clears, which Fable II draws through a 4x multisampled view of "
+              "the surface's EDRAM memory, straight to the host render target that holds that "
+              "memory, instead of drawing them to a render target for the view and copying the "
+              "result back (about 75 copies per frame). Not used with resolution scaling");
   REX_SETTING(bool, clear_memory_page_state, true,
               "Refresh the page valid state from GPU written memory at frame end. Turning it off "
               "lowers CPU cost but may break memory coherency");

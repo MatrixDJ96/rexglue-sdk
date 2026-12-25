@@ -76,11 +76,15 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   }
   ~TestRenderTargetCache() override { ShutdownCommon(); }
 
+  using RenderTargetCache::ClearTarget;
+  using RenderTargetCache::FindClearThrough4xViewTarget;
   using RenderTargetCache::FindResolveSource;
   using RenderTargetCache::GetLastUpdateAccumulatedRenderTargets;
   using RenderTargetCache::GetLastUpdateTransfers;
   using RenderTargetCache::GetRenderTargetsHostMemoryUsage;
   using RenderTargetCache::RenderTarget;
+  using RenderTargetCache::TakeOwnershipForClear;
+  using RenderTargetCache::Transfer;
 
   Path GetPath() const override { return Path::kHostRenderTargets; }
 
@@ -439,5 +443,82 @@ REX_TEST_CASE("A resolve source is the one render target that owns all of it",
   SECTION("a part owned by another render target") {
     REQUIRE(fixture.DrawColor(100 + 10 * 16, ColorRenderTargetFormat::k_2_10_10_10, 16));
     CHECK_FALSE(cache.FindResolveSource(resolve));
+  }
+}
+
+REX_TEST_CASE("A clear through a 4x view goes to the render target that holds the memory",
+              "[gpu][render_target]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  constexpr auto k8888 = ColorRenderTargetFormat::k_8_8_8_8;
+  constexpr auto kFormat = static_cast<u32>(k8888);
+  // Pixels of the view are 2 pixels wide in a surface with fewer samples.
+  const TestRenderTargetCache::Transfer::Rectangle view{40, 8, 80, 16};
+
+  SECTION("1x, further down") {
+    auto* render_target = fixture.DrawColor(100, k8888, 720);
+    const auto target = cache.FindClearThrough4xViewTarget(100 + 3 * 16, 16, view, false, kFormat);
+    REQUIRE(target);
+    CHECK(target->render_target == render_target);
+    CHECK(target->rectangle.x_pixels == 80);
+    CHECK(target->rectangle.y_pixels == 3 * 16 + 16);
+    CHECK(target->rectangle.width_pixels == 160);
+    CHECK(target->rectangle.height_pixels == 32);
+  }
+  SECTION("2x") {
+    fixture.samples = rex::xenos::MSAASamples::k2X;
+    auto* render_target = fixture.DrawColor(100, k8888, 720);
+    const auto target = cache.FindClearThrough4xViewTarget(100, 16, view, false, kFormat);
+    REQUIRE(target);
+    CHECK(target->render_target == render_target);
+    CHECK(target->rectangle.x_pixels == 80);
+    CHECK(target->rectangle.y_pixels == 8);
+    CHECK(target->rectangle.height_pixels == 16);
+  }
+  SECTION("no render target with the rows of the view") {
+    REQUIRE(fixture.DrawColor(100, k8888, 720));
+    CHECK_FALSE(cache.FindClearThrough4xViewTarget(101, 16, view, false, kFormat));
+    CHECK_FALSE(cache.FindClearThrough4xViewTarget(100, 32, view, false, kFormat));
+    CHECK_FALSE(cache.FindClearThrough4xViewTarget(100, 2, view, false, kFormat));
+  }
+  SECTION("past the end of the render target") {
+    REQUIRE(fixture.DrawColor(100, k8888, 720));
+    CHECK_FALSE(cache.FindClearThrough4xViewTarget(100, 16, {0, 0, 640, 8192}, false, kFormat));
+  }
+}
+
+REX_TEST_CASE("A clear through a 4x view returns the memory to its surface",
+              "[gpu][render_target]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  constexpr auto k8888 = ColorRenderTargetFormat::k_8_8_8_8;
+  auto* surface = fixture.DrawColor(100, k8888, 256);
+  fixture.samples = rex::xenos::MSAASamples::k4X;
+  // The same tiles with 4x MSAA: 640 pixels of 2 samples are 16 tiles.
+  SetColor(*fixture.regs, 0, 100, k8888);
+  REQUIRE(fixture.Draw(128, 0xF));
+  std::vector<TestRenderTargetCache::Transfer> transfers;
+
+  SECTION("whole tiles need no transfer") {
+    const auto target = cache.FindClearThrough4xViewTarget(100, 16, {0, 0, 640, 64}, false,
+                                                           static_cast<u32>(k8888));
+    REQUIRE(target);
+    CHECK(target->render_target == surface);
+    cache.frame = 7;
+    cache.TakeOwnershipForClear(*target, transfers);
+    CHECK(transfers.empty());
+    CHECK(surface->GetLastUseFrame() == 7);
+    // The owner now.
+    CHECK(cache.FindClearThrough4xViewTarget(100, 16, {0, 0, 640, 64}, true, 0)->render_target ==
+          surface);
+  }
+  SECTION("the rest of a partly cleared tile is transferred") {
+    const auto target =
+        cache.FindClearThrough4xViewTarget(100, 16, {0, 0, 640, 4}, false, static_cast<u32>(k8888));
+    REQUIRE(target);
+    cache.TakeOwnershipForClear(*target, transfers);
+    REQUIRE(transfers.size() == 1);
+    CHECK(transfers[0].start_tiles == 100);
+    CHECK(transfers[0].end_tiles == 116);
   }
 }

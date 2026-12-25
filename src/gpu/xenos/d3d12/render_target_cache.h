@@ -27,6 +27,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/d3d12/texture_cache.h"
+#include "gpu/xenos/fable2/clear_4x.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/format.h>
@@ -63,6 +64,14 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
 
   bool Update(bool is_rasterization_done, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
               u32 normalized_color_mask, const Shader& vertex_shader) override;
+
+  /**
+   * Applies a Direct3D 9 clear through a 4x multisampled view of EDRAM (edram_forward_4x_clears)
+   * straight to the host render targets holding that memory. Must be in a submission.
+   *
+   * @return True when applied: the draw must then be dropped.
+   */
+  bool TryForwardClearThrough4xView(const fable2::ClearThrough4xView& clear);
 
   void InvalidateCommandListRenderTargets() {
     are_current_command_list_render_targets_valid_ = false;

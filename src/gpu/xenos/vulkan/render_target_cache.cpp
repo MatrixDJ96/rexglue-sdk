@@ -1649,6 +1649,49 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 
   return copied && cleared;
 }
+bool VulkanRenderTargetCache::TryForwardClearThrough4xView(
+    const fable2::ClearThrough4xView& clear) {
+  const Transfer::Rectangle view_rectangle = {clear.left, clear.top, clear.right - clear.left,
+                                              clear.bottom - clear.top};
+  // The render targets holding the memory under the views.
+  std::optional<ClearTarget> targets[2];
+  u64 values[2] = {};
+  if (clear.depth) {
+    targets[0] =
+        FindClearThrough4xViewTarget(clear.depth->base_tiles, clear.pitch_tiles, view_rectangle,
+                                     true, static_cast<u32>(clear.depth->format));
+    values[0] = clear.depth->value;
+    if (!targets[0]) {
+      return false;
+    }
+    const RenderTargetKey key = targets[0]->render_target->GetKey();
+    if (key.is_depth && key.GetDepthFormat() != clear.depth->format) {
+      return false;
+    }
+  }
+  if (clear.color) {
+    targets[1] =
+        FindClearThrough4xViewTarget(clear.color->base_tiles, clear.pitch_tiles, view_rectangle,
+                                     false, static_cast<u32>(clear.color->format));
+    values[1] = clear.color->value;
+    if (!targets[1] || (targets[0] && targets[0]->render_target == targets[1]->render_target)) {
+      return false;
+    }
+    const RenderTargetKey key = targets[1]->render_target->GetKey();
+    if (key.is_depth || key.GetColorFormat() != clear.color->format) {
+      return false;
+    }
+  }
+  // Clear them.
+  for (u32 i = 0; i < 2; ++i) {
+    if (targets[i]) {
+      TakeOwnershipForClear(*targets[i], clear_transfers_[0]);
+      PerformTransfersAndResolveClears(1, &targets[i]->render_target, clear_transfers_, &values[i],
+                                       &targets[i]->rectangle);
+    }
+  }
+  return true;
+}
 
 bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
                                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,

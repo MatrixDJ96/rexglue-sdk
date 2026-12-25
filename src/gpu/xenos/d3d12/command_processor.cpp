@@ -31,6 +31,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/fable2/clear_4x.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -2421,6 +2422,17 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   u32 normalized_color_mask =
       pixel_shader ? draw_state::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets())
                    : 0;
+  // A Direct3D 9 clear drawn through a 4x view of EDRAM: applied straight to the render targets
+  // holding that memory, without the draw.
+  if (GetXenosSettings().edram_forward_4x_clears.Get()) {
+    if (const auto clear =
+            fable2::GetClearThrough4xView(regs, physical_memory_, *vertex_shader, pixel_shader,
+                                          normalized_depth_control, normalized_color_mask)) {
+      if (render_target_cache_->TryForwardClearThrough4xView(*clear)) {
+        return true;
+      }
+    }
+  }
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {
     return false;

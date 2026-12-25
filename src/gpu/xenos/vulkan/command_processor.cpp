@@ -34,6 +34,7 @@
 #include <rex/math.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/fable2/clear_4x.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/gpu/color_grade.h>
@@ -3683,6 +3684,23 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   VulkanShader::VulkanTranslation* vertex_shader_translation;
   VulkanShader::VulkanTranslation* pixel_shader_translation;
   bool memexport_writes_possible = memexport_used_vertex || memexport_used_pixel;
+  // A Direct3D 9 clear drawn through a 4x view of EDRAM: applied straight to the render targets
+  // holding that memory, without the draw.
+  if (GetXenosSettings().edram_forward_4x_clears.Get()) {
+    const u32 clear_color_mask = pixel_shader ? draw_state::GetNormalizedColorMask(
+                                                    regs, pixel_shader->GetWritesColorTargets())
+                                              : 0;
+    if (const auto clear =
+            fable2::GetClearThrough4xView(regs, physical_memory_, *vertex_shader, pixel_shader,
+                                          normalized_depth_control, clear_color_mask)) {
+      if (!BeginSubmission(true)) {
+        return draw_fail("begin_submission");
+      }
+      if (render_target_cache_->TryForwardClearThrough4xView(*clear)) {
+        return true;
+      }
+    }
+  }
 
   // 2 iterations because awaiting a submission on sampler overflow invalidates earlier updates.
   for (u32 i = 0; i < 2; ++i) {
