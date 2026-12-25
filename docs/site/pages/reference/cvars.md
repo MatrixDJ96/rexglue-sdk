@@ -255,6 +255,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.clear_memory_page_state` | `bool` | `true` |  | Refresh page valid state from GPU written memory each frame. Turning it off can break coherency. |
 | `gpu.xenos.exact_write_invalidation` | `bool` | `false` | requires restart | Invalidate only the pages a CPU write touches, instead of widening up to the nearest GPU written pages within 64 pages. Fewer texture reloads and uploads, more write faults. |
 | `gpu.xenos.shared_memory_skip_unchanged_uploads` | `bool` | `false` | requires restart | Compare the contents of invalidated pages with what was uploaded last, and skip the upload and the texture reload of those that did not change. |
+| `gpu.xenos.gpu_sync_at_frame_start` | `bool` | `false` |  | At the start of each frame, wait until the host GPU has finished all earlier work, so it is never more than one frame behind. For a game that rewrites data every frame that the GPU still reads for older frames. It lowers the frame rate where the GPU is the limit. |
 | `gpu.xenos.occlusion_query_enable` | `bool` | `true` |  | Handle occlusion queries on the host. |
 | `gpu.xenos.native_2x_msaa` | `bool` | `true` |  | Use native 2x MSAA. |
 | `gpu.xenos.depth_float24_round` | `bool` | `false` |  | Round float24 depth values. |

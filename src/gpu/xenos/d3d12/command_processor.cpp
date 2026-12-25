@@ -3305,8 +3305,13 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     return false;
   }
 
-  CheckSubmissionFence(is_opening_frame ? closed_frame_submissions_[frame_current_ % kQueueFrames]
-                                        : 0);
+  u64 await_submission =
+      is_opening_frame ? closed_frame_submissions_[frame_current_ % kQueueFrames] : 0;
+  if (is_opening_frame && GetXenosSettings().gpu_sync_at_frame_start.Get()) {
+    // Wait for all earlier work, not just the frame kQueueFrames back.
+    await_submission = std::max(await_submission, submission_current_ - 1);
+  }
+  CheckSubmissionFence(await_submission);
   if (is_opening_frame) {
     frame_completed_ = std::max(frame_current_, static_cast<u64>(kQueueFrames)) - kQueueFrames;
     for (u64 frame = frame_completed_ + 1; frame < frame_current_; ++frame) {

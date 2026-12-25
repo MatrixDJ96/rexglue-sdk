@@ -118,6 +118,9 @@ class XenosSettings : public SettingOwner {
               "what was last uploaded and skip the copy for unchanged pages (and the reload of "
               "textures whose pages are all unchanged)",
               kRequiresRestart);
+  REX_SETTING(bool, gpu_sync_at_frame_start, false,
+              "At the start of each frame, wait until the GPU has finished all earlier work, so "
+              "the GPU is never more than one frame behind");
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "

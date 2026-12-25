@@ -5064,6 +5064,12 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
   // The fence check reclaims transient resources early and limits queued frames.
   u64 await_submission =
       is_opening_frame ? closed_frame_submissions_[frame_current_ % kMaxFramesInFlight] : 0;
+  if (is_opening_frame && GetXenosSettings().gpu_sync_at_frame_start.Get()) {
+    // Wait for all earlier work, not just the frame kMaxFramesInFlight back: effects that read data
+    // the CPU rewrites every frame break when the GPU is still drawing older frames (distant trees,
+    // the dog's texture and sun lighting flicker there).
+    await_submission = std::max(await_submission, GetCurrentSubmission() - 1);
+  }
   CheckSubmissionFenceAndDeviceLoss(await_submission);
   if (device_lost_ || submission_completed_ < await_submission) {
     return false;
