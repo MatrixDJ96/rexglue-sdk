@@ -33,6 +33,17 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(std::string, readback_resolve, "none",
               "Controls CPU readback of render to texture resolve results",
               Allowed("none", "fast", "some", "full"));
+  REX_SETTING(std::string, readback_resolve_force_addresses, "",
+              "Comma-separated guest base addresses whose render-to-texture resolve is "
+              "force-read back to guest memory even when readback_resolve is none. Each entry "
+              "(hex) matches [addr, addr + 64 KiB). E.g. Fable II's hero/dog face texture at "
+              "0x12704000 (approach from just-harry's unofficial Xenia femtofork for Fable II)");
+  REX_SETTING(bool, readback_resolve_force_delayed, true,
+              "Read back resolves forced by readback_resolve_force_addresses one resolve late "
+              "(double-buffered, like readback_resolve = fast) instead of waiting for the GPU to "
+              "go idle at every one. Saves a full CPU/GPU sync per resolve when the game "
+              "regenerates such a texture every frame; wrong if the game expects each resolve's "
+              "own result immediately (Vulkan only)");
   REX_SETTING(bool, readback_memexport, true,
               "Enable CPU readback of shader memexport writes. Keeps guest memory coherent and "
               "adds GPU and CPU sync cost");
