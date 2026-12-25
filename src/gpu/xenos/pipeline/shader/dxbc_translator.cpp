@@ -1087,6 +1087,34 @@ dxbc::Src DXBCShaderTranslator::LoadOperand(const InstructionOperand& operand,
         index.index = float_constant_index;
       } else {
         REX_ASSERT(constant_register_map.float_dynamic_addressing);
+        // Bound a0/aL + N to the float constants. The float constant
+        // buffer is a root CBV, which has no bounds checking, and the index
+        // can go out of range (a0 is only clamped to [-256, 255]). A negative
+        // index makes a negative 32-bit byte offset, which AMD hardware adds
+        // to the buffer base as unsigned - base + 4 GB - n, an unmapped
+        // address - so the GPU page faults and the device is removed with
+        // DEVICE_HUNG (seen in Fable II's trail effect on RDNA 3 and 4).
+        // An index out of range reads 0, as in the SPIR-V translator.
+        const u32 index_temp = PushSystemTemp();
+        temp_pushed_out = true;
+        const dxbc::Src index_src(dxbc::Src::R(index_temp, dxbc::Src::kXXXX));
+        const dxbc::Src in_range_src(dxbc::Src::R(index_temp, dxbc::Src::kYYYY));
+        const dxbc::Src relative_src =
+            operand.storage_addressing_mode == InstructionStorageAddressingMode::kLoopRelative
+                ? dxbc::Src::R(system_temp_al_, dxbc::Src::kXXXX)
+                : dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kWWWW);
+        a_.OpIAdd(dxbc::Dest::R(index_temp, 0b0001), relative_src,
+                  dxbc::Src::LU(operand.storage_index));
+        a_.OpULT(dxbc::Dest::R(index_temp, 0b0010), index_src,
+                 dxbc::Src::LU(constant_register_map.float_count));
+        a_.OpAnd(dxbc::Dest::R(index_temp, 0b0001), index_src, in_range_src);
+        a_.OpAnd(dxbc::Dest::R(index_temp),
+                 dxbc::Src::CB(cbuffer_index_float_constants_,
+                               std::to_underlying(CbufferRegister::kFloatConstants),
+                               dxbc::Index(index_temp, 0)),
+                 in_range_src);
+        src = dxbc::Src::R(index_temp);
+        break;
       }
       src = dxbc::Src::CB(cbuffer_index_float_constants_,
                           std::to_underlying(CbufferRegister::kFloatConstants), index);

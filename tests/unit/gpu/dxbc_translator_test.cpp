@@ -206,3 +206,39 @@ REX_TEST_CASE("A signed integer memexport adds the rounding bias to the value it
   }
   CHECK(biases != 0);
 }
+
+REX_TEST_CASE("A relative float constant index out of range reads 0 in DXBC", "[gpu]") {
+  using rex::gpu::dxbc::Opcode;
+  XenosOwner settings;
+  // exec_end of max r1, c[5 + a0], r0.
+  constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
+  constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax);
+  std::vector<u32> ucode(6);
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = 1 | (0b1111 << 16);
+  ucode[4] = (u32{1} << 29) | (u32{1} << 31);
+  ucode[5] = (5 << 16) | (kMax << 24) | (u32{1} << 29) | (u32{1} << 30);
+  for (rex::xenos::ShaderType type :
+       {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    const rex::test::DXBCShaderStats stats =
+        rex::test::WalkDXBCShader(rex::test::TranslateDXBC(ucode, type, false, settings));
+    REQUIRE(stats.found);
+    REQUIRE(rex::test::CountOpcodeWithImmediate(stats, Opcode::kULT, 256) == 1);
+    size_t compare = 0;
+    while (stats.sequence[compare] != u32{std::to_underlying(Opcode::kULT)} ||
+           rex::test::InstructionDwords(stats, compare).back() != 256) {
+      ++compare;
+    }
+    // The comparison masks the index, then the constant the index selects.
+    const auto in_range =
+        rex::test::DecodeDXBCTempComponent(rex::test::InstructionDwords(stats, compare), 1);
+    REQUIRE(in_range);
+    REQUIRE(compare + 2 < stats.sequence.size());
+    for (size_t i = compare + 1; i <= compare + 2; ++i) {
+      CHECK(stats.sequence[i] == u32{std::to_underlying(Opcode::kAnd)});
+      const auto mask = rex::test::InstructionDwords(stats, i);
+      CHECK(rex::test::DecodeDXBCTempComponent(mask, mask.size() - 2) == in_range);
+    }
+  }
+}
