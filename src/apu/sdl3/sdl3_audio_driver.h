@@ -18,14 +18,23 @@
 #include <rex/driver_context.h>
 #include <rex/driver_registration.h>
 #include <rex/driver_module.h>
+#include <rex/setting.h>
 
 struct SDL_AudioStream;
 
 namespace rex::apu::sdl3 {
 
 /** Plays through one SDL3 audio stream bound to the default playback device. */
-class SDL3AudioDriver final : public IAudioDriver {
+class SDL3AudioDriver final : public IAudioDriver, public SettingOwner {
  public:
+  REX_SETTING(
+      bool, force_surround, false,
+      "Keep the channel count asked for on a device with 2 channels or fewer, and leave the "
+      "downmix to SDL",
+      kInitOnly);
+
+  SDL3AudioDriver();
+
   std::string_view GetName() const override;
   [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
   void Shutdown() override;

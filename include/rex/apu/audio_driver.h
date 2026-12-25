@@ -44,7 +44,8 @@ class IAudioDriver : public IDriver {
    *
    * @param channels The channel count wanted, 6 or 2.
    * @param fill Called for every buffer the device needs. It stays valid until CloseDevice returns.
-   * @return The channel count the device plays, 6 or 2, or an error when no device opens.
+   * @return The channel count of the samples the device takes, 6 or 2, or an error when no device
+   * opens.
    */
   [[nodiscard]] virtual Result<u32> OpenDevice(u32 channels, AudioFill fill) = 0;
 

@@ -91,8 +91,8 @@ REX_DECLARE_INTERFACE(IAudioSystem, 4)
   [[nodiscard]] virtual Result<void> Submit(AudioStreamID stream, AudioFrame frame) = 0;
 
   /**
-   * Returns the channel count the device plays. It is fixed before any title launches. The count is
-   * 6 or 2, and 2 with no driver.
+   * Returns the channel count of the mix for the open device. It is fixed before any title
+   * launches. The count is 6 or 2, and 2 with no driver.
    */
   virtual u32 GetOutputChannels() const = 0;
 

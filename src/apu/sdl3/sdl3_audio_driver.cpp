@@ -12,6 +12,7 @@
 #include <rex/driver.h>
 #include <rex/driver_context.h>
 #include <rex/driver_registration.h>
+#include <rex/settings_registry.h>
 
 namespace rex::apu::sdl3 {
 
@@ -30,11 +31,15 @@ constexpr std::array<DriverRegistration, 1> kDrivers = {
 
 }  // namespace
 
+SDL3AudioDriver::SDL3AudioDriver() : SettingOwner("apu.sdl") {}
+
 std::string_view SDL3AudioDriver::GetName() const {
   return "sdl3";
 }
 
 Result<void> SDL3AudioDriver::Initialize(IDriverContext& context) {
+  REX_TRY_VOID(context.GetSettingsRegistry().Register(*this));
+
   context_ = &context;
   Result<void> result = Ok();
   const Result<void> ran = context.RunOnUIThread([&result] {
@@ -77,7 +82,7 @@ Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
   }
   SDL_AudioSpec device = {};
   if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &device, nullptr) &&
-      device.channels <= 2 && channels > 2) {
+      device.channels <= 2 && channels > 2 && !force_surround.Get()) {
     SDL_DestroyAudioStream(stream_);
     spec.channels = 2;
     channels_ = 2;
