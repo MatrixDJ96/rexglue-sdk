@@ -203,6 +203,14 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     static constexpr u32 kOutdatedBitMips = UINT32_C(1) << 1;
     u32 GetOutdatedMask() const { return outdated_mask_.load(std::memory_order_acquire); }
 
+    /**
+     * Shared memory content fingerprints of the base and mip data the texture
+     * was last loaded from (0 = unknown). A reload of data whose fingerprint is
+     * unchanged is skipped. Command processor thread only.
+     */
+    u64 base_content_hash = 0;
+    u64 mips_content_hash = 0;
+
     bool IsBaseOutdated([[maybe_unused]] const ScopeGuard& watch_lock) const {
       return base_outdated_;
     }

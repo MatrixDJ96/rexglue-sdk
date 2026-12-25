@@ -123,6 +123,34 @@ REX_TEST_CASE_METHOD(Fixture, "A write to one of 8 bound textures reloads only i
   }
 }
 
+REX_TEST_CASE_METHOD(Fixture, "A write that changes nothing in a texture does not reload it",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  shared.SetSkipUnchangedUploads(true);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 1);
+  TestTextureCache cache(registers, settings, shared);
+  cache.RequestTextures(1);
+  REQUIRE(cache.loads == 1);
+  const rex::u32 address = TextureAddress(0);
+
+  WriteFromCpu(shared, address, 1);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 1);
+  // Up to date and watched again.
+  *memory.TranslatePhysical<rex::u8*>(address) ^= 0xFF;
+  WriteFromCpu(shared, address, 1);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 2);
+  // The GPU may have written the same data or not.
+  shared.RangeWrittenByGPU(address, 1);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 3);
+}
+
 REX_TEST_CASE_METHOD(Fixture,
                      "A write to a bound texture reloads it after its fetch constant is rewritten",
                      "[gpu][texture_cache]") {

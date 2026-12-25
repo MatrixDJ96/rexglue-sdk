@@ -92,6 +92,11 @@ class XenosSettings : public SettingOwner {
               "Invalidate only the pages a CPU write touches instead of up to 64 pages around it. "
               "Fewer texture reloads, more write faults",
               kRequiresRestart);
+  REX_SETTING(bool, shared_memory_skip_unchanged_uploads, false,
+              "When guest memory is uploaded to the GPU again, compare each page with a hash of "
+              "what was last uploaded and skip the copy for unchanged pages (and the reload of "
+              "textures whose pages are all unchanged)",
+              kRequiresRestart);
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "

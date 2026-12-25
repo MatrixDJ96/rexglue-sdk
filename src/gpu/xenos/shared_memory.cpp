@@ -20,6 +20,8 @@
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include "gpu/xenos/shared_memory.h"
+#include "gpu/xenos/physical_memory.h"
+#include <rex/hash.h>
 #include <rex/math.h>
 #include <rex/memory.h>
 
@@ -120,6 +122,80 @@ void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
 void SharedMemory::SetExactWriteInvalidation(bool exact) {
   auto lock = AcquireLock();
   exact_write_invalidation_ = exact;
+}
+
+void SharedMemory::SetSkipUnchangedUploads(bool skip) {
+  page_content_hashes_.assign(skip ? kBufferSize >> page_size_log2_ : 0, 0);
+}
+
+bool SharedMemory::GetRangeContentHash(u32 start, u32 length, u64& hash_out) const {
+  if (!length || start >= kBufferSize || page_content_hashes_.empty()) {
+    return false;
+  }
+  length = std::min(length, kBufferSize - start);
+  const u32 page_first = start >> page_size_log2_;
+  const u32 page_last = (start + length - 1) >> page_size_log2_;
+  for (u32 page = page_first; page <= page_last; ++page) {
+    if (!page_content_hashes_[page]) {
+      return false;
+    }
+  }
+  hash_out = rex::HashXXH3({reinterpret_cast<const u8*>(page_content_hashes_.data() + page_first),
+                            sizeof(u64) * (page_last - page_first + 1)});
+  return true;
+}
+
+void SharedMemory::RemoveUnchangedUploadRanges() {
+  const u32 page_size = u32{1} << page_size_log2_;
+  std::vector<std::pair<u32, u32>> changed_ranges;
+  for (const auto& [page_first, page_count] : upload_ranges_) {
+    // Protect (and mark valid) first, then read the guest data: a write after
+    // this point is caught by the protection and invalidates the pages again.
+    MarkRangeValid(page_first << page_size_log2_, page_count << page_size_log2_, false);
+    // Copy only the pages whose guest data differs from what the GPU copy was
+    // last uploaded with (unchanged pages are common: a CPU write invalidates
+    // the 256 KB around it, and with it unrelated pages and textures).
+    for (u32 page = page_first; page < page_first + page_count; ++page) {
+      const u8* data = GetPhysicalForRead(physical_memory_, page << page_size_log2_, page_size);
+      const u64 hash = data ? rex::HashXXH3({data, page_size}) : 0;
+      if (hash && hash == page_content_hashes_[page]) {
+        continue;
+      }
+      page_content_hashes_[page] = hash;
+      if (!changed_ranges.empty() &&
+          changed_ranges.back().first + changed_ranges.back().second == page) {
+        ++changed_ranges.back().second;
+      } else {
+        changed_ranges.emplace_back(page, 1);
+      }
+    }
+  }
+  upload_ranges_ = std::move(changed_ranges);
+}
+
+void SharedMemory::InvalidateRangeForReupload(u32 start, u32 length) {
+  if (!length || start >= kBufferSize) {
+    return;
+  }
+  length = std::min(length, kBufferSize - start);
+  const u32 page_first = start >> page_size_log2_;
+  const u32 page_last = (start + length - 1) >> page_size_log2_;
+  if (!page_content_hashes_.empty()) {
+    std::fill(page_content_hashes_.begin() + page_first,
+              page_content_hashes_.begin() + page_last + 1, u64{0});
+  }
+  auto lock = AcquireLock();
+  for (u32 i = page_first >> 6; i <= page_last >> 6; ++i) {
+    u64 bits = UINT64_MAX;
+    if (i == page_first >> 6) {
+      bits &= ~((u64{1} << (page_first & 63)) - 1);
+    }
+    if (i == page_last >> 6 && (page_last & 63) != 63) {
+      bits &= (u64{1} << ((page_last & 63) + 1)) - 1;
+    }
+    u64& valid = system_page_flags_valid_[i];
+    StoreBits(valid, valid & ~bits);
+  }
 }
 
 void SharedMemory::ClearCache() {
@@ -343,6 +419,12 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
   u32 valid_block_first = valid_page_first >> 6;
   u32 valid_block_last = valid_page_last >> 6;
 
+  if (written_by_gpu && !page_content_hashes_.empty()) {
+    // The GPU copy no longer holds the data last uploaded.
+    std::fill(page_content_hashes_.begin() + valid_page_first,
+              page_content_hashes_.begin() + valid_page_last + 1, u64{0});
+  }
+
   {
     auto lock = AcquireLock();
 
@@ -535,8 +617,8 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_upload_count",
                    static_cast<u32>(upload_ranges_.size()));
 
-  if (upload_ranges_.empty()) {
-    return true;
+  if (!page_content_hashes_.empty()) {
+    RemoveUnchangedUploadRanges();
   }
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -549,6 +631,12 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
 #endif
 
   if (!upload_ranges_.empty() && !UploadRanges(upload_ranges_)) {
+    if (!page_content_hashes_.empty()) {
+      // Not copied: make them be requested again.
+      for (const auto& [page_first, page_count] : upload_ranges_) {
+        InvalidateRangeForReupload(page_first << page_size_log2_, page_count << page_size_log2_);
+      }
+    }
     return false;
   }
   for (size_t i = 0; i < merged_count; ++i) {
