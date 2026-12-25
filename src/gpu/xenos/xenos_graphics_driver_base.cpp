@@ -294,7 +294,7 @@ FrameStatus XenosGraphicsDriverBase::WaitForFrame(u32 timeout_ms) {
 
 void XenosGraphicsDriverBase::PaceGuestSwap(FrameLimiter& limiter) {
   limiter.Pace(guest_frame_limit.Get(), frame_limit_vblank_sync.Get(),
-               frame_limit_vblank_offset_ms.Get());
+               frame_limit_vblank_offset_ms.Get(), IsVSyncEnabled());
 }
 
 void XenosGraphicsDriverBase::PaceVdSwap() {

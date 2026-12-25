@@ -174,7 +174,7 @@ Every program has these settings. Declared by [`GraphicsSettings`](../devices/gr
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `gpu.driver` | `string` | `"any"` | init only | `d3d12`, `vulkan`, `null`, `none` or `any`. `any` is `d3d12` on Windows and `vulkan` elsewhere. `null` runs the graphics commands of the game and shows no picture. `none` fails in an app that requires graphics, such as a `TitleApp`. |
-| `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. Vulkan then presents with mailbox, else immediate, and uses FIFO only when both are disallowed. D3D12 waits for vblank. |
+| `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. Vulkan then presents with mailbox, else immediate, and uses FIFO only when both are disallowed. D3D12 waits for vblank. On Windows the game also finishes at most one frame per refresh of the display, or one per N refreshes when `gpu.xenos.guest_frame_limit` is 1/N of the refresh rate. |
 | `gpu.frame_limit` | `f64` | `0.0` |  | Most presents per second. When 0, there is no limit. 0.0 to 1000.0. |
 | `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. Ignored when `gpu.vsync` is off. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
 | `gpu.resolution_scale_x` | `i32` | `1` | requires restart | Horizontal draw resolution scale. 1 to 8. |
@@ -199,7 +199,7 @@ How the finished frame is shown in the window.
 | `gpu.xenos.present_dither` | `bool` | `false` |  | Dither when presenting to an 8 bit swap chain. |
 | `gpu.xenos.guest_frame_limit` | `f64` | `0.0` |  | Most frames per second that the game may finish. When 0, there is no limit. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. See [Picture and Frame Rate](../devices/graphics.md#picture-and-frame-rate). |
 | `gpu.xenos.frame_limit_vblank_sync` | `bool` | `false` |  | Pace `guest_frame_limit` on the vertical blank of the display instead of a software clock, which drifts against it. For a limit that is the refresh rate of the display, or half of it. Windows only. |
-| `gpu.xenos.frame_limit_vblank_offset_ms` | `i32` | `0` |  | With `frame_limit_vblank_sync`, how long after the vertical blank a frame is let through, in ms. 0 to 16. |
+| `gpu.xenos.frame_limit_vblank_offset_ms` | `i32` | `0` |  | With `frame_limit_vblank_sync`, or when `gpu.vsync` paces the game, how long after the vertical blank a frame is let through, in ms. 0 to 16. |
 | `gpu.xenos.frame_limit_at_vdswap` | `bool` | `false` |  | Apply `guest_frame_limit` on the thread of the game in `VdSwap` instead of on the `GPU Commands` thread, so the game does not run frames ahead of the emulated GPU. Lowers the input latency. |
 | `gpu.xenos.swap_post_effect` | `string` | `"none"` | requires restart | Antialiasing filter applied to the final image. `none`, `fxaa` or `fxaa_extreme`. |
 

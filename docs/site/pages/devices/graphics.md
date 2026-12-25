@@ -30,7 +30,7 @@ These settings change the picture and the frame rate. See [gpu](../reference/cva
 
 - `gpu.resolution_scale_x` and `gpu.resolution_scale_y` multiply the resolution that the game draws at.
 - `gpu.anisotropic_override` sets the anisotropic filter in place of the choice of the game.
-- `gpu.vsync` makes each present wait for the vertical blank of the display.
+- `gpu.vsync` makes each present wait for the vertical blank of the display. On Windows it also holds the game to the refresh rate of the display.
 - `gpu.frame_limit` limits the presents per second.
 - `gpu.vblank_rate` sets the rate of the vblank that the game sees. It has no effect while `gpu.vsync` is off (see [Threads](#threads)).
 - `gpu.xenos.guest_frame_limit` limits the frames per second that the game finishes.
