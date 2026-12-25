@@ -19,6 +19,7 @@
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/state.h>
+#include <rex/xenos/ucode.h>
 
 #include "dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
@@ -64,6 +65,21 @@ std::vector<u8> HandBuiltContainer() {
   std::vector<u8> bytes(words.size() * sizeof(u32));
   std::memcpy(bytes.data(), words.data(), bytes.size());
   return bytes;
+}
+
+/** exec_end of max eA, r0, r0 and max eM0, r0, r0. */
+std::vector<u32> MemExportUcode() {
+  using rex::xenos::ucode::ExportRegister;
+  constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
+  constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax);
+  std::vector<u32> ucode(9);
+  ucode[0] = 1 | (2 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = std::to_underlying(ExportRegister::kExportAddress) | (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  ucode[6] = std::to_underlying(ExportRegister::kExportData0) | (1 << 15) | (0b1111 << 16);
+  ucode[8] = (kMax << 24) | (u32{0b111} << 29);
+  return ucode;
 }
 
 }  // namespace
@@ -165,4 +181,28 @@ REX_TEST_CASE("A pixel shader modification edit reaches the DXBC translation", "
   REQUIRE(premultiplied.found);
   CHECK(rex::test::CountOpcode(premultiplied, rex::gpu::dxbc::Opcode::kMul) ==
         rex::test::CountOpcode(generic, rex::gpu::dxbc::Opcode::kMul) + 1);
+}
+
+REX_TEST_CASE("A signed integer memexport adds the rounding bias to the value it rounds", "[gpu]") {
+  using rex::gpu::dxbc::Opcode;
+  XenosOwner settings;
+  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
+      rex::test::TranslateDXBC(MemExportUcode(), rex::xenos::ShaderType::kVertex, false, settings));
+  REQUIRE(stats.found);
+  u32 biases = 0;
+  for (size_t i = 0; i + 1 < stats.sequence.size(); ++i) {
+    // bfi bias, 31, 0, 0.5, value then add value, value, bias.
+    const auto bfi = rex::test::InstructionDwords(stats, i);
+    if (stats.sequence[i] != u32{std::to_underlying(Opcode::kBFI)} || bfi.size() < 5 ||
+        bfi[3] != rex::test::kDXBCScalarImmediateToken || bfi[4] != 31) {
+      continue;
+    }
+    ++biases;
+    REQUIRE(stats.sequence[i + 1] == u32{std::to_underlying(Opcode::kAdd)});
+    const auto add = rex::test::InstructionDwords(stats, i + 1);
+    REQUIRE(add.size() == 7);
+    CHECK(add[6] == bfi[2]);
+    CHECK(add[4] != bfi[2]);
+  }
+  CHECK(biases != 0);
 }
