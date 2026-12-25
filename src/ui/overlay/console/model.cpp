@@ -57,7 +57,21 @@ ConsoleCommand* FindCommand(ISettingsRegistry& settings, std::string_view name) 
       return command;
     }
   }
-  return nullptr;
+  if (settings.Find(name)) {
+    return nullptr;
+  }
+  // A name without its scope, when one command alone has it.
+  ConsoleCommand* found = nullptr;
+  for (ConsoleCommand* command : settings.EnumerateCommands()) {
+    const std::string_view full_name = command->GetName();
+    if (full_name.substr(full_name.rfind('.') + 1) == name) {
+      if (found) {
+        return nullptr;
+      }
+      found = command;
+    }
+  }
+  return found;
 }
 
 std::string JoinAllowed(std::span<const std::string> allowed) {

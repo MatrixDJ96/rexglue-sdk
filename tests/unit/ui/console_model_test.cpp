@@ -141,6 +141,10 @@ REX_TEST_CASE_METHOD(Harness, "Execute sets, prints, reports, runs and clears", 
   REQUIRE(zeta.count.Get() == 6);
   model.Execute("alpha.run first second");
   REQUIRE(g_console_args == "first second");
+  model.Execute("run third");
+  REQUIRE(g_console_args == "third");
+  model.Execute("count 3");
+  REQUIRE(Last(model) == "unknown setting count");
   model.Execute("clear");
   REQUIRE(model.GetLines().empty());
 }

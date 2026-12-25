@@ -499,7 +499,7 @@ This setting exists while the SDL3 UI driver is selected. Declared by `SDL3UIDri
 
 ## Console Commands
 
-Console commands run from the console overlay. They have dotted names like settings, but hold no value. `help` and `clear` are built into the overlay and are not registered commands. Declared by `ConsoleCommandTable`, which the UI adds to the registry while the window is open.
+Console commands run from the console overlay. They have dotted names like settings, but hold no value. A command also runs by the last part of its name, when no other command has the same and no setting is called that. `help` and `clear` are built into the overlay and are not registered commands. Declared by `ConsoleCommandTable`, which the UI adds to the registry while the window is open.
 
 | Name | Meaning |
 |---|---|
