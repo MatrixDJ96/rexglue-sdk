@@ -35,6 +35,7 @@ A lifecycle call is a public method of the app that the program calls. A hook is
 | `GetCrashOptions` | `Init`, before the crash reporter is installed | Set the crash reporter options. |
 | `OnInit` | `Init`, last, with the window open | Start your own work, such as adding fonts, styles and UI overlays. |
 | `OnRun` | `Run` | Replace the frame loop. |
+| `OnCloseRequested` | The user closes the window | Return false to keep the program running, for example to save first. |
 | `ReportError` | A step fails | Show the error your own way. |
 | `OnStop` | `Shutdown`, first | Stop what your class runs and reset what it holds from the game. |
 | `OnShutdown` | `Shutdown`, when `OnInit` or `OnToolAction` finished | Stop your own work. Logging and settings work. |
@@ -308,7 +309,7 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 - `rex::app::RequestShutdown` requests a shutdown with an exit code. It works from any thread.
 - `rex::app::RequestRestart` requests a shutdown with code 0, then starts the process again with the given arguments or the original ones. Under gamescope on Linux the process does not start again.
 - `rex::app::RequestReload` requests a shutdown with code 0, then a new run of the program in the same process. See [Reload](#reload).
-- Closing the window requests a shutdown with exit code 0.
+- Closing the window requests a shutdown with exit code 0, unless `OnCloseRequested` returns false.
 - Ctrl+C, Ctrl+Break and closing the console window on Windows, and SIGINT and SIGTERM on Linux and macOS, request a shutdown with exit code 0.
 
 ### Teardown Order

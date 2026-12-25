@@ -255,6 +255,14 @@ class REX_APP_API App : public SettingOwner {
   virtual void OnRegisterModules(std::vector<IModule*>& modules);
 
   /**
+   * The user closes the window. Runs on the UI thread, maybe more than once for one click.
+   *
+   * @return True to request a shutdown with exit code 0. False keeps the program running, and a
+   *         program that only delays the end calls RequestShutdown later.
+   */
+  virtual bool OnCloseRequested();
+
+  /**
    * Init, last. The systems run and the window is open. Add fonts, styles and overlays here.
    *
    * @return Ok, or an error that fails Init.

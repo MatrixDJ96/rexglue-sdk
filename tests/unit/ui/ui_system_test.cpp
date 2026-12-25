@@ -374,6 +374,30 @@ REX_TEST_CASE("events reach input and listeners", "[ui]") {
   app.Shutdown();
 }
 
+REX_TEST_CASE("a window close requests a shutdown unless the app refuses it", "[ui]") {
+  UIApp app;
+  bool allow = false;
+  int asked = 0;
+  app.on_close = [&] {
+    ++asked;
+    return allow;
+  };
+  REQUIRE(app.Start());
+  const auto close = [](rex::ui::IUIEventListener& listener) {
+    listener.OnUIEvent(rex::ui::UIEvent(rex::ui::UIEvent::Type::kClose));
+  };
+  rex::test_ui::Deliver(close);
+  CHECK(app.Pump());
+  CHECK(asked == 1);
+  CHECK_FALSE(rex::app::IsShutdownRequested());
+  allow = true;
+  rex::test_ui::Deliver(close);
+  app.Pump();
+  CHECK(asked == 2);
+  CHECK(rex::app::IsShutdownRequested());
+  CHECK(app.Shutdown() == 0);
+}
+
 REX_TEST_CASE("dropping the guard unsubscribes the event listener", "[ui]") {
   UIApp app;
   REQUIRE(app.Start());
