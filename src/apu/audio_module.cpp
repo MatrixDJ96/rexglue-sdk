@@ -53,7 +53,7 @@ Result<void> AudioModule::Init() {
     }
   }
   if (drivers_.empty() && needs_->audio) {
-    return Err(ErrorCategory::kConfig, "no audio driver is available");
+    REXAPU_WARN("no audio driver started, the game plays without sound");
   }
   rex::apu::IAudioDriver* driver =
       drivers_.empty() ? nullptr : static_cast<rex::apu::IAudioDriver*>(drivers_.front().get());

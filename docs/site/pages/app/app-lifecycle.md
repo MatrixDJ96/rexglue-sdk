@@ -189,12 +189,12 @@ A command line error shows no message box. The app prints `command line action f
 
 | Step | Fails when |
 |---|---|
-| 3, 13 | A module fails to load, connect or init. A driver module that fails to load only logs a warning, but a system that needs it then fails to init. |
+| 3, 13 | A module fails to load, connect or init. A driver module that fails to load only logs a warning, but a system that needs it then fails to init, except the audio system, which runs without sound. |
 | 4, 6, 15 | `OnConfigure`, `OnAction` or `OnInit` returns an error. |
 | 5 | `GetActions` returns an action with an invalid name, a duplicate name or the name of an older option. An option that is not a setting name, an action or one of the [older options](settings.md#command-line), and a refused value, log a warning and are skipped. |
 | 9 | Another running copy holds the instance lock. `Shutdown` then returns 75. |
 | 11 | The crash reporter cannot be installed. |
-| 13 | A system that the app requires has no driver. A `TitleApp` fails when `gpu.driver`, `apu.driver`, `ui.driver` or `hid.drivers` is `none`. |
+| 13 | A system that the app requires has no driver, other than audio. A `TitleApp` fails when `gpu.driver`, `ui.driver` or `hid.drivers` is `none`. |
 
 A wrong setting from the user never fails a step. A config file that does not parse, a refused value and an unknown name or option each log a warning, and the setting keeps its earlier value. See [Values and Errors](settings.md#values-and-errors). An environment variable for an unknown name is never read.
 
