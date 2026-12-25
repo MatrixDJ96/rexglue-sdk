@@ -342,6 +342,10 @@ void App::OnRegisterCoreModules(std::vector<IModule*>&) {}
 
 void App::OnRegisterModules(std::vector<IModule*>&) {}
 
+bool App::OnCloseRequested() {
+  return true;
+}
+
 Result<void> App::OnInit() {
   return Ok();
 }
@@ -484,7 +488,11 @@ Result<void> App::Init(const CLIArgList& args) {
     if (auto* kernel_control = private_factory.Get<kernel::IKernelControl>()) {
       kernel_control->SetControls(private_factory);
     }
-    state.ui_control->SetCloseHandler([] { rex::app::RequestShutdown(0); });
+    state.ui_control->SetCloseHandler([this] {
+      if (OnCloseRequested()) {
+        rex::app::RequestShutdown(0);
+      }
+    });
     state.ui_control->SetResizeHandler([graphics = state.graphics_control](u32 width, u32 height) {
       graphics->OnSurfaceResized(width, height);
     });

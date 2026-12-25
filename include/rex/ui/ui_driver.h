@@ -115,7 +115,8 @@ class IUIDriver : public IDriver {
    * Waits for events and delivers each one, in order.
    *
    * @param timeout_ms The longest wait, 0 delivers what is waiting and returns.
-   * @return False once the host asked the app to quit.
+   * @return False when the host asked the app to quit since the last call. The app may refuse, so
+   *         later calls return true again.
    */
   virtual bool WaitEvents(IUIEventListener& listener, u32 timeout_ms) = 0;
 

@@ -268,6 +268,7 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
   std::function<void(rex::ui::IUISystem&)> configure;
   std::function<void(rex::ui::IUISystem&)> body;
   std::function<void()> on_release;
+  std::function<bool()> on_close;
 
   Result<void> Start() { return Init(CLIArgList::Parse(std::vector<std::string>{})); }
 
@@ -310,6 +311,8 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
     }
     return Ok();
   }
+
+  bool OnCloseRequested() override { return on_close ? on_close() : ObjectApp::OnCloseRequested(); }
 
   void OnRelease() override {
     if (on_release) {

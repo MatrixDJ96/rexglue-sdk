@@ -72,7 +72,7 @@ The UI thread runs the frame loop. `App::RunFrame` runs one pass. It runs the wo
 
 `IUISystem::RunSynchronous` runs a function on the UI thread and waits for it. Called on the UI thread, it runs the function immediately. After the UI system stops, it returns false and does not run the function.
 
-A close request from the window calls `rex::app::RequestShutdown`. During shutdown, the UI thread keeps running posted work while it waits for the present thread and the guest threads to stop, so a thread that waits for the UI thread does not block the shutdown.
+A close request from the window calls `App::OnCloseRequested`, and then `rex::app::RequestShutdown` unless the hook returned false. During shutdown, the UI thread keeps running posted work while it waits for the present thread and the guest threads to stop, so a thread that waits for the UI thread does not block the shutdown.
 
 ## Events
 

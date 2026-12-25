@@ -215,3 +215,34 @@ REX_TEST_CASE_METHOD(Fixture, "a display with no usable area reports its bounds 
     CHECK(display.usable_height == display.height);
   }
 }
+
+REX_TEST_CASE_METHOD(Fixture, "a request to quit is reported once", "[ui][sdl3]") {
+  struct Listener final : rex::ui::IUIEventListener {
+    int closes = 0;
+    void OnUIEvent(const rex::ui::UIEvent& event) override {
+      closes += event.GetType() == rex::ui::UIEvent::Type::kClose;
+    }
+    void OnInputEvent(rex::InputEvent&) override {}
+  } listener;
+  auto driver = Create();
+  REQUIRE(driver);
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
+              .has_value());
+  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
+  REQUIRE(driver->Initialize(context).has_value());
+  if (!driver->HasDisplay()) {
+    driver->Shutdown();
+    SKIP("no display is available");
+  }
+  REQUIRE(driver->OpenWindow(NormalWindow()).has_value());
+  SDL_Event quit{};
+  quit.type = SDL_EVENT_QUIT;
+  REQUIRE(SDL_PushEvent(&quit));
+  CHECK_FALSE(driver->WaitEvents(listener, 0));
+  CHECK(listener.closes == 1);
+  // The program refused: the window goes on.
+  CHECK(driver->WaitEvents(listener, 0));
+  CHECK(listener.closes == 1);
+  driver->Shutdown();
+}

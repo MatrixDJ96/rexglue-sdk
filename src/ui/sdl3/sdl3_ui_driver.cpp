@@ -808,7 +808,8 @@ bool SDL3UIDriver::WaitEvents(IUIEventListener& listener, u32 timeout_ms) {
     }
   }
   s.listener = nullptr;
-  return !s.quit_requested;
+  // Once per request: the program may refuse the close and keep running.
+  return !std::exchange(s.quit_requested, false);
 }
 
 void SDL3UIDriver::WakeUp() {
