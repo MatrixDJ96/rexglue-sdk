@@ -3833,6 +3833,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   texture_cache_->RequestTextures(used_texture_mask);
 
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
+  render_target_cache_->SetPixelShader(pixel_shader);
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {
     return draw_fail("render_target_update");

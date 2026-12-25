@@ -251,6 +251,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu` | `bool` | `true` |  | Run the vertex shader of an unclipped draw on the CPU. |
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu_with_scissor` | `bool` | `false` |  | Run the vertex shader of an unclipped draw on the CPU, with the scissor applied. |
 | `gpu.xenos.skip_overwritten_depth_transfers` | `bool` | `false` |  | Do not copy old depth into a render target for a rectangle that replaces all of it. |
+| `gpu.xenos.skip_color_overwrite_transfers` | `bool` | `false` |  | Do not copy old EDRAM contents into a color render target for a rectangle that replaces all of it, without blending or tests. Vulkan only. |
 | `gpu.xenos.skip_layout_mismatch_transfers` | `bool` | `false` |  | Do not copy EDRAM contents between render targets of a different pitch, sample count or pixel size, except to and from 4x MSAA. |
 | `gpu.xenos.edram_forward_4x_clears` | `bool` | `false` |  | Clear the render target that holds the memory when Fable II draws a clear through a 4x MSAA view of it, instead of drawing to a render target for the view and copying that back. Not used with resolution scaling. |
 | `gpu.xenos.edram_merge_tiles` | `bool` | `false` |  | Draw a frame that the title renders in two EDRAM tiles only once: extend the draws of the first tile over the whole frame and drop those of the second. Not used with resolution scaling. Vulkan only. |

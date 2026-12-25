@@ -124,6 +124,13 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   virtual void BeginFrame();
 
   /**
+   * Set before Update: the draw's pixel shader, or null without one, to skip
+   * copying old contents into color render targets that the draw overwrites
+   * completely (gpu.xenos.skip_color_overwrite_transfers).
+   */
+  void SetPixelShader(const Shader* pixel_shader) { pixel_shader_ = pixel_shader; }
+
+  /**
    * Updates the bound render targets and EDRAM ownership for a draw.
    *
    * Render targets whose EDRAM base conflicts with another are eliminated. Lower indexed render
@@ -578,6 +585,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   u32 draw_resolution_scale_y_;
 
   DrawExtentEstimator draw_extent_estimator_;
+  const Shader* pixel_shader_ = nullptr;
 
   struct OwnershipRange {
     u32 end_tiles;

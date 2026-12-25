@@ -337,6 +337,58 @@ bool DrawExtentEstimator::IsDepthOverwritten(const Shader& vertex_shader, u32 he
   return IsRectangleCovering(vertex_shader, {width, height_f32, 0.5f, width, height_f32 - 1.0f});
 }
 
+bool DrawExtentEstimator::IsColorOverwritten(const Shader& vertex_shader,
+                                             const Shader& pixel_shader,
+                                             xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                             u32 normalized_color_mask, u32 index, u32 height) {
+  const xenos::RegisterFile& regs = register_file_;
+  const auto color_info =
+      regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[index]);
+  // All components of the format written, without blending.
+  const u32 component_mask =
+      (u32{1} << xenos::GetColorRenderTargetFormatComponentCount(color_info.color_format)) - 1;
+  const auto blend_control =
+      regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[index]);
+  if (((normalized_color_mask >> (4 * index)) & component_mask) != component_mask ||
+      blend_control.color_srcblend != xenos::BlendFactor::kOne ||
+      blend_control.color_destblend != xenos::BlendFactor::kZero ||
+      blend_control.color_comb_fcn != xenos::BlendOp::kAdd ||
+      blend_control.alpha_srcblend != xenos::BlendFactor::kOne ||
+      blend_control.alpha_destblend != xenos::BlendFactor::kZero ||
+      blend_control.alpha_comb_fcn != xenos::BlendOp::kAdd) {
+    return false;
+  }
+
+  const xenos::reg::RB_DEPTHCONTROL depth_control = normalized_depth_control;
+  // Whole-draw conditions: every covered sample of every render target gets
+  // the pixel shader's output - nothing can reject a pixel or a sample.
+  // A culled rectangle draws nothing; wireframe draws only the edges.
+  // (Only kDualMode selects point or line polygons; other values are
+  // triangles, see xenos::PolygonModeEnable.)
+  const auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
+  if (pixel_shader.DoesKillPixels() || pa_su_sc_mode_cntl.cull_front ||
+      pa_su_sc_mode_cntl.cull_back ||
+      pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode ||
+      (depth_control.z_enable && depth_control.zfunc != xenos::CompareFunction::kAlways) ||
+      (depth_control.stencil_enable &&
+       (depth_control.stencilfunc != xenos::CompareFunction::kAlways ||
+        (depth_control.backface_enable &&
+         depth_control.stencilfunc_bf != xenos::CompareFunction::kAlways)))) {
+    return false;
+  }
+
+  // The rectangle must cover every pixel across the surface width. Pixels begin half a pixel
+  // before their number with Direct3D 9 pixel centers.
+  const auto surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
+  const f32 pixel_start =
+      regs.Get<xenos::reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero ? -0.5f
+                                                                                        : 0.0f;
+  const auto width_f32 = static_cast<f32>(surface_info.surface_pitch);
+  const auto height_f32 = static_cast<f32>(height);
+  return IsRectangleCovering(vertex_shader, {width_f32, height_f32, pixel_start,
+                                             width_f32 + pixel_start, height_f32 + pixel_start});
+}
+
 bool DrawExtentEstimator::IsRectangleCovering(const Shader& vertex_shader,
                                               const CoveredArea& area) {
   const xenos::RegisterFile& regs = register_file_;

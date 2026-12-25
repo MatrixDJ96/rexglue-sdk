@@ -220,6 +220,23 @@ class ExtentDraw {
 
   bool IsDepthOverwritten(u32 height) { return estimator_.IsDepthOverwritten(shader_, height); }
 
+  /** Sets up a rectangle that writes all of color render target 0, without blending. */
+  void SetColorFill(f32 right, f32 bottom, f32 start = -0.5f) {
+    SetDepthClear(right, bottom);
+    auto* vertices = rex::test::GetTestMemory().TranslatePhysical<f32*>(kVertexBase);
+    vertices[0] = vertices[1] = vertices[5] = vertices[8] = start;
+    xenos::reg::RB_BLENDCONTROL blend{};
+    blend.color_srcblend = blend.alpha_srcblend = xenos::BlendFactor::kOne;
+    (*registers_)[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = blend.value;
+  }
+  void SetBlendControl(u32 value) {
+    (*registers_)[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = value;
+  }
+  bool IsColorOverwritten(u32 height, xenos::reg::RB_DEPTHCONTROL depth_control = {},
+                          u32 color_mask = 0xF) {
+    return estimator_.IsColorOverwritten(shader_, shader_, depth_control, color_mask, 0, height);
+  }
+
   u32 Estimate() { return estimator_.EstimateVertexMaxY(shader_); }
 
   /** Returns the vertex shader runs of a DMA draw: one vfetch each, after one index buffer read. */
@@ -423,6 +440,34 @@ REX_TEST_CASE("CPU vertex shader extent estimate", "[gpu][benchmark]") {
   };
 
   WARN("grid estimate: " << estimate);
+}
+
+REX_TEST_CASE("Only a rectangle that replaces all of a color target counts as an overwrite",
+              "[gpu]") {
+  ExtentDraw draw(PositionUcode());
+  draw.SetColorFill(1280.0f, 720.0f);
+  CHECK(draw.IsColorOverwritten(720));
+  CHECK_FALSE(draw.IsColorOverwritten(736));
+
+  // Unlike with depth, no column may be left.
+  draw.SetColorFill(1210.0f, 720.0f);
+  CHECK_FALSE(draw.IsColorOverwritten(720));
+  // The last center is at 1279 with Direct3D 9 centers.
+  draw.SetColorFill(1279.5f, 719.5f);
+  CHECK(draw.IsColorOverwritten(720));
+
+  draw.SetColorFill(1280.0f, 720.0f);
+  CHECK_FALSE(draw.IsColorOverwritten(720, {}, 0x7));
+  rex::xenos::reg::RB_DEPTHCONTROL depth_control{};
+  depth_control.z_enable = 1;
+  depth_control.zfunc = rex::xenos::CompareFunction::kLessEqual;
+  CHECK_FALSE(draw.IsColorOverwritten(720, depth_control));
+  draw.SetBlendControl(0);
+  CHECK_FALSE(draw.IsColorOverwritten(720));
+
+  // From 0 the rectangle leaves half of the first pixel with Direct3D 9 centers.
+  draw.SetColorFill(1280.0f, 720.0f, 0.0f);
+  CHECK_FALSE(draw.IsColorOverwritten(720));
 }
 
 REX_TEST_CASE("Only a rectangle that replaces all depth counts as an overwrite", "[gpu]") {
