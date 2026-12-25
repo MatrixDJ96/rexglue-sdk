@@ -688,6 +688,11 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
     modification.vertex.user_clip_plane_cull = 0;
   }
   modification.vertex.user_clip_plane_count = rex::BitCount(user_clip_planes);
+  if (!pa_cl_clip_cntl.clip_disable && command_processor_.IsFloat24PolygonOffsetAbsolute()) {
+    // depth_float24_absolute_polygon_offset: the guest's near and far planes as two more user clip
+    // planes (depth clamping instead of clipping for the draw).
+    modification.vertex.user_clip_plane_count += 2;
+  }
   modification.vertex.point_ps_ucp_mode = pa_cl_clip_cntl.ps_ucp_mode;
 
   if (host_vertex_shader_type == Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
@@ -1207,7 +1212,8 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   description_out.primitive_restart = primitive_processing_result.host_primitive_reset_enabled;
 
   description_out.depth_clamp_enable =
-      device_properties.depthClamp && regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+      device_properties.depthClamp && (regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable ||
+                                       command_processor_.IsFloat24PolygonOffsetAbsolute());
 
   // Tessellated patch draws are always polygonal, even when the major mode is not explicit.
   bool primitive_polygonal = tessellated ? true : draw_state::IsPrimitivePolygonal(regs);

@@ -12,6 +12,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -330,6 +331,84 @@ REX_TEST_CASE("MIN and MAX with a source alpha factor and a ONE destination pre-
                      BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne);
   CHECK_FALSE(squared.color);
   CHECK_FALSE(squared.alpha);
+}
+
+REX_TEST_CASE("A float24 polygon offset in the NDC Z is the guest offset at every depth",
+              "[gpu][draw_state]") {
+  using rex::xenos::Register;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = MakeDraw(CompareFunction::kGreaterEqual, true, false);
+  reg::VGT_DRAW_INITIATOR initiator{};
+  initiator.prim_type = rex::xenos::PrimitiveType::kTriangleList;
+  Write(*regs, initiator);
+  reg::RB_DEPTH_INFO depth_info{};
+  depth_info.depth_format = rex::xenos::DepthRenderTargetFormat::kD24FS8;
+  Write(*regs, depth_info);
+  CHECK_FALSE(draw_state::IsFloat24PolygonOffsetAbsolute(*regs));
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  Write(*regs, mode);
+  (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_FRONT_OFFSET)] =
+      std::bit_cast<rex::u32>(0.005f);
+  CHECK(draw_state::IsFloat24PolygonOffsetAbsolute(*regs));
+
+  SECTION("the stored depth moves by half the offset, also with a reversed range") {
+    XenosOwner settings;
+    for (bool reversed : {false, true}) {
+      INFO("reversed " << reversed);
+      reg::PA_CL_CLIP_CNTL clip{};
+      clip.dx_clip_space_def = 1;
+      Write(*regs, clip);
+      reg::PA_CL_VTE_CNTL vte{};
+      vte.vport_z_scale_ena = 1;
+      vte.vport_z_offset_ena = 1;
+      Write(*regs, vte);
+      (*regs)[Register::PA_CL_VPORT_ZSCALE] = std::bit_cast<rex::u32>(reversed ? -0.75f : 0.75f);
+      (*regs)[Register::PA_CL_VPORT_ZOFFSET] = std::bit_cast<rex::u32>(reversed ? 0.75f : 0.0f);
+      draw_state::HostViewport viewport{};
+      draw_state::GetHostViewport(settings, *regs, 1, 1, false, 8192, 8192, true,
+                                  draw_state::GetNormalizedDepthControl(*regs), false, true, false,
+                                  viewport);
+      CHECK((viewport.z_max < viewport.z_min) == reversed);
+      const float ndc_offset = draw_state::GetFloat24AbsolutePolygonOffsetNdcZ(*regs, viewport);
+      CHECK(std::abs(ndc_offset * (viewport.z_max - viewport.z_min) - 0.0025f) < 1e-8f);
+    }
+    CHECK(draw_state::GetFloat24AbsolutePolygonOffsetNdcZ(*regs, draw_state::HostViewport{}) ==
+          0.0f);
+  }
+
+  SECTION("a unorm depth buffer or no depth test refuses it") {
+    depth_info.depth_format = rex::xenos::DepthRenderTargetFormat::kD24S8;
+    Write(*regs, depth_info);
+    CHECK_FALSE(draw_state::IsFloat24PolygonOffsetAbsolute(*regs));
+    depth_info.depth_format = rex::xenos::DepthRenderTargetFormat::kD24FS8;
+    Write(*regs, depth_info);
+    Write(*regs, reg::RB_DEPTHCONTROL{});
+    CHECK_FALSE(draw_state::IsFloat24PolygonOffsetAbsolute(*regs));
+  }
+
+  SECTION("the user clip planes must leave room for two more") {
+    const auto possible_with = [&](rex::u32 planes, bool cull_only, bool clip_disable) {
+      reg::PA_CL_CLIP_CNTL clip{};
+      clip.ucp_ena = planes;
+      clip.ucp_cull_only_ena = cull_only;
+      clip.clip_disable = clip_disable;
+      Write(*regs, clip);
+      return draw_state::IsFloat24PolygonOffsetAbsolute(*regs);
+    };
+    CHECK(possible_with(0b001111, false, false));
+    CHECK_FALSE(possible_with(0b011111, false, false));
+    CHECK_FALSE(possible_with(0b000001, true, false));
+    CHECK(possible_with(0b011111, true, true));
+  }
+
+  SECTION("the depth clip planes follow the guest clip space") {
+    CHECK(draw_state::GetGuestDepthClipPlanes(*regs)[0][3] == 1.0f);
+    reg::PA_CL_CLIP_CNTL clip{};
+    clip.dx_clip_space_def = 1;
+    Write(*regs, clip);
+    CHECK(draw_state::GetGuestDepthClipPlanes(*regs)[0][3] == 0.0f);
+  }
 }
 
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",

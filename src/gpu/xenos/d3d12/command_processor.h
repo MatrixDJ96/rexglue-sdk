@@ -65,6 +65,12 @@ class D3D12CommandProcessor : public CommandProcessor {
   const D3D12Settings& GetD3D12Settings() const;
 
   /**
+   * With depth_float24_absolute_polygon_offset, whether the constant polygon offset of the current
+   * draw is applied as an absolute value (draw_state::IsFloat24PolygonOffsetAbsolute).
+   */
+  bool IsFloat24PolygonOffsetAbsolute() const;
+
+  /**
    * The host depth bias of the current draw on the host render target path, with the extra units of
    * depth_bias_shader.
    */

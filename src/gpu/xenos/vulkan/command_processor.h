@@ -141,6 +141,13 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   const VulkanSettings& GetVulkanSettings() const;
 
+  /**
+   * With depth_float24_absolute_polygon_offset, whether the constant polygon offset of the current
+   * draw is applied through ndc_offset, with depth clamping instead of clipping, and the guest's
+   * near and far planes as two more user clip planes.
+   */
+  bool IsFloat24PolygonOffsetAbsolute() const;
+
   gpu::vulkan::VulkanDevice* GetVulkanDevice() const {
     return static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system_->GetProvider())
         ->GetVulkanDevice();

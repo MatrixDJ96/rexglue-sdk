@@ -592,6 +592,15 @@ const VulkanSettings& VulkanCommandProcessor::GetVulkanSettings() const {
   return static_cast<const VulkanXenosGraphicsDriver*>(graphics_system_)->GetVulkanSettings();
 }
 
+bool VulkanCommandProcessor::IsFloat24PolygonOffsetAbsolute() const {
+  const gpu::vulkan::VulkanDevice::Properties& device_properties =
+      GetVulkanDevice()->GetProperties();
+  return GetXenosSettings().depth_float24_absolute_polygon_offset.Get() &&
+         render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+         device_properties.depthClamp && device_properties.shaderClipDistance &&
+         draw_state::IsFloat24PolygonOffsetAbsolute(*register_file_);
+}
+
 void VulkanCommandProcessor::ClearCaches() {
   CommandProcessor::ClearCaches();
   InvalidateAllVertexBufferResidency();
@@ -5823,6 +5832,11 @@ void VulkanCommandProcessor::UpdateDynamicState(
     f32 depth_bias_constant_factor, depth_bias_slope_factor;
     draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, depth_bias_slope_factor,
                                               depth_bias_constant_factor);
+    // With depth_float24_absolute_polygon_offset, the constant offset is applied through ndc_offset
+    // instead (see UpdateSystemConstantValues).
+    if (IsFloat24PolygonOffsetAbsolute()) {
+      depth_bias_constant_factor = 0.0f;
+    }
     depth_bias_constant_factor *=
         regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format == xenos::DepthRenderTargetFormat::kD24S8
             ? draw_state::kD3D10PolygonOffsetFactorUnorm24
@@ -6199,6 +6213,20 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     }
   }
 
+  // depth_float24_absolute_polygon_offset: the constant polygon offset is added to the NDC Z, and
+  // the guest's near and far planes follow the guest's own user clip planes (depth clamping instead
+  // of clipping for the draw).
+  const bool float24_polygon_offset_absolute = IsFloat24PolygonOffsetAbsolute();
+  if (float24_polygon_offset_absolute && !pa_cl_clip_cntl.clip_disable) {
+    const auto depth_clip_planes = draw_state::GetGuestDepthClipPlanes(regs);
+    f32* depth_clip_plane_write_ptr =
+        system_constants_.user_clip_planes[rex::BitCount(pa_cl_clip_cntl.ucp_ena)];
+    if (std::memcmp(depth_clip_plane_write_ptr, &depth_clip_planes, sizeof(depth_clip_planes))) {
+      dirty = true;
+      std::memcpy(depth_clip_plane_write_ptr, &depth_clip_planes, sizeof(depth_clip_planes));
+    }
+  }
+
   f32 tessellation_factor_min = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
   f32 tessellation_factor_max = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
   dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_min;
@@ -6206,11 +6234,18 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   system_constants_.tessellation_factor_range_min = tessellation_factor_min;
   system_constants_.tessellation_factor_range_max = tessellation_factor_max;
 
+  // With the guest's constant polygon offset as an absolute Z offset if
+  // depth_float24_absolute_polygon_offset applies.
+  f32 ndc_offset[3] = {viewport_info.ndc_offset[0], viewport_info.ndc_offset[1],
+                       viewport_info.ndc_offset[2]};
+  if (float24_polygon_offset_absolute) {
+    ndc_offset[2] += draw_state::GetFloat24AbsolutePolygonOffsetNdcZ(regs, viewport_info);
+  }
   for (u32 i = 0; i < 3; ++i) {
     dirty |= system_constants_.ndc_scale[i] != viewport_info.ndc_scale[i];
-    dirty |= system_constants_.ndc_offset[i] != viewport_info.ndc_offset[i];
+    dirty |= system_constants_.ndc_offset[i] != ndc_offset[i];
     system_constants_.ndc_scale[i] = viewport_info.ndc_scale[i];
-    system_constants_.ndc_offset[i] = viewport_info.ndc_offset[i];
+    system_constants_.ndc_offset[i] = ndc_offset[i];
   }
 
   if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {

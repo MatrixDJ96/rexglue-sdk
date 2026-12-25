@@ -64,10 +64,22 @@ D3D12CommandProcessor::~D3D12CommandProcessor() = default;
 const D3D12Settings& D3D12CommandProcessor::GetD3D12Settings() const {
   return static_cast<const D3D12XenosGraphicsDriver*>(graphics_system_)->GetD3D12Settings();
 }
+
+bool D3D12CommandProcessor::IsFloat24PolygonOffsetAbsolute() const {
+  return GetXenosSettings().depth_float24_absolute_polygon_offset.Get() &&
+         render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+         draw_state::IsFloat24PolygonOffsetAbsolute(*register_file_);
+}
+
 draw_state::D3D10DepthBias D3D12CommandProcessor::GetHostDepthBias(
     bool primitive_polygonal, const Shader* pixel_shader) const {
   draw_state::D3D10DepthBias depth_bias =
       draw_state::GetD3D10DepthBias(*register_file_, primitive_polygonal);
+  // With depth_float24_absolute_polygon_offset, the constant offset is applied through ndc_offset
+  // instead (see UpdateSystemConstantValues).
+  if (IsFloat24PolygonOffsetAbsolute()) {
+    depth_bias.constant = 0;
+  }
   // Extra bias for a pixel shader whose geometry relies on exact depth ties in the guest's 24-bit
   // depth (depth_bias_shader).
   if (depth_bias_shader_ != 0 && pixel_shader != nullptr &&
@@ -3689,11 +3701,32 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     }
   }
 
+  // depth_float24_absolute_polygon_offset: the constant polygon offset is added to the NDC Z, and
+  // the guest's near and far planes follow the guest's own user clip planes (host depth clipping is
+  // off for the draw).
+  const bool float24_polygon_offset_absolute = IsFloat24PolygonOffsetAbsolute();
+  if (float24_polygon_offset_absolute && !pa_cl_clip_cntl.clip_disable) {
+    const auto depth_clip_planes = draw_state::GetGuestDepthClipPlanes(regs);
+    f32* depth_clip_plane_write_ptr =
+        system_constants_.user_clip_planes[rex::BitCount(pa_cl_clip_cntl.ucp_ena)];
+    if (std::memcmp(depth_clip_plane_write_ptr, &depth_clip_planes, sizeof(depth_clip_planes))) {
+      dirty = true;
+      std::memcpy(depth_clip_plane_write_ptr, &depth_clip_planes, sizeof(depth_clip_planes));
+    }
+  }
+
+  // With the guest's constant polygon offset as an absolute Z offset if
+  // depth_float24_absolute_polygon_offset applies.
+  f32 ndc_offset[3] = {viewport_info.ndc_offset[0], viewport_info.ndc_offset[1],
+                       viewport_info.ndc_offset[2]};
+  if (float24_polygon_offset_absolute) {
+    ndc_offset[2] += draw_state::GetFloat24AbsolutePolygonOffsetNdcZ(regs, viewport_info);
+  }
   for (u32 i = 0; i < 3; ++i) {
     dirty |= system_constants_.ndc_scale[i] != viewport_info.ndc_scale[i];
-    dirty |= system_constants_.ndc_offset[i] != viewport_info.ndc_offset[i];
+    dirty |= system_constants_.ndc_offset[i] != ndc_offset[i];
     system_constants_.ndc_scale[i] = viewport_info.ndc_scale[i];
-    system_constants_.ndc_offset[i] = viewport_info.ndc_offset[i];
+    system_constants_.ndc_offset[i] = ndc_offset[i];
   }
 
   if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {

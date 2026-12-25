@@ -779,6 +779,11 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
   modification.vertex.user_clip_plane_count = rex::BitCount(user_clip_planes);
   modification.vertex.user_clip_plane_cull =
       static_cast<u32>(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
+  if (!pa_cl_clip_cntl.clip_disable && command_processor_.IsFloat24PolygonOffsetAbsolute()) {
+    // depth_float24_absolute_polygon_offset: the guest's near and far planes as two more user clip
+    // planes (host depth clipping is off for the draw).
+    modification.vertex.user_clip_plane_count += 2;
+  }
   modification.vertex.point_ps_ucp_mode = pa_cl_clip_cntl.ps_ucp_mode;
   modification.vertex.vertex_kill_and = static_cast<u32>(
       (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) && !pa_cl_clip_cntl.vtx_kill_or);
@@ -1354,7 +1359,10 @@ bool PipelineCache::GetCurrentStateDescription(
   if (tessellated && command_processor_.GetD3D12Settings().tessellation_wireframe.Get()) {
     description_out.fill_mode_wireframe = 1;
   }
-  description_out.depth_clip = !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+  // With depth_float24_absolute_polygon_offset, the guest's near and far planes are clipped against
+  // as user clip planes from the Z before the offset, and the offset depth is clamped.
+  description_out.depth_clip = !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable &&
+                               !command_processor_.IsFloat24PolygonOffsetAbsolute();
   bool depth_stencil_bound_and_used = false;
   if (!edram_rov_used) {
     // No stencil, an always passing depth test and no depth writes mean depth is disabled.

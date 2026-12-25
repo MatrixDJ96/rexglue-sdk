@@ -227,6 +227,55 @@ REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
                                        bool pixel_shader_writes_depth,
                                        HostViewport& viewport_info_out);
 
+/**
+ * User clip planes a draw may have for the two planes of GetGuestDepthClipPlanes to still fit in
+ * the 6 of the host shaders.
+ */
+inline constexpr u32 kFloat24AbsolutePolygonOffsetMaxUserClipPlanes = 4;
+
+/**
+ * Whether the draw has a constant polygon offset into z-enabled float24 depth that can be applied
+ * as an absolute value.
+ *
+ * The relative host constant depth bias matches the guest's absolute
+ * offset only for primitives whose maximum Z is in [0.5, 1). Closer to 0 it
+ * shrinks by 2 per halving of the depth - with reversed depth, which Fable II
+ * uses for its shadow maps, the far geometry such as the ground gets a small
+ * fraction of the bias the guest asked for, and surfaces facing the light,
+ * where the slope term is near 0, self-shadow. The ROV path applies the offset
+ * as an absolute value in the pixel shader, as the guest does.
+ *
+ * With depth_float24_absolute_polygon_offset, on the host render target path,
+ * draws with a constant polygon offset into z-enabled float24 depth get the
+ * offset as an absolute Z offset added to the host NDC Z in the vertex shader
+ * (through ndc_offset), and no host constant depth bias. The slope term stays
+ * in the rasterizer, where it's absolute already. Because the offset is then
+ * applied before clipping, the host's depth clipping is turned off for these
+ * draws, and the guest's near and far planes, from the unshifted Z, are
+ * clipped against as two extra user clip planes instead; the shifted depth is
+ * clamped to the viewport depth range like the guest clamps it. Not used (the
+ * host depth bias is kept) where the planes can't be added: more than 4 guest
+ * user clip planes, cull-only user clip planes, or no depth clamp or clip
+ * distances on the host (checked by the caller).
+ */
+REX_GPU_XENOS_API bool IsFloat24PolygonOffsetAbsolute(const xenos::RegisterFile& regs);
+
+/**
+ * Host NDC Z offset that applies the guest's constant polygon offset as an
+ * absolute value, for a draw where IsFloat24PolygonOffsetAbsolute. Uses the
+ * depth bounds GetHostViewport returned for the draw.
+ */
+REX_GPU_XENOS_API f32 GetFloat24AbsolutePolygonOffsetNdcZ(const xenos::RegisterFile& regs,
+                                                          const HostViewport& viewport_info);
+
+/**
+ * The guest's near and far clip planes in guest clip space, as user clip
+ * planes, for a draw where IsFloat24PolygonOffsetAbsolute and clipping is not
+ * disabled.
+ */
+REX_GPU_XENOS_API std::array<std::array<f32, 4>, 2> GetGuestDepthClipPlanes(
+    const xenos::RegisterFile& regs);
+
 /** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
 struct REX_GPU_XENOS_API HostViewportKey {
   static constexpr u32 kHalfPixelOffset = 1u << 0;
