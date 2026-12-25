@@ -153,7 +153,41 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   u32 GetLastUpdateBoundRenderTargets(u32* depth_and_color_formats_out = nullptr) const;
 
+  /**
+   * HDR output (hdr_output): the guest frontbuffer address of the latest swap. The 32bpp color
+   * render target resolved into it is stored on the host as k_2_10_10_10_FLOAT (float16), so
+   * values above 1 written into it (by a replaced final pass) survive until the swap.
+   */
+  void SetHdrFrontbufferAddress(u32 address) { hdr_frontbuffer_address_ = address; }
+
  protected:
+  struct HdrOutputTarget {
+    bool valid = false;
+    u32 base_tiles = 0;
+    u32 pitch_tiles_at_32bpp = 0;
+    xenos::MSAASamples msaa_samples = xenos::MSAASamples::k1X;
+    xenos::ColorRenderTargetFormat storage_format = xenos::ColorRenderTargetFormat::k_8_8_8_8;
+  };
+  /**
+   * Storage format to use on the host for a color render target: the HDR output target is promoted
+   * to k_2_10_10_10_FLOAT, others are unchanged.
+   */
+  xenos::ColorRenderTargetFormat GetHdrOutputResourceFormat(
+      u32 base_tiles, u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples,
+      xenos::ColorRenderTargetFormat resource_format) const;
+  struct HdrOutputResolve {
+    /**
+     * The resolved range is owned by the promoted render target: resolve_info now reads it as
+     * k_2_10_10_10_FLOAT (and clears it with a 7e3 color).
+     */
+    bool from_hdr_target = false;
+    /** The resolve writes the guest frontbuffer of the latest swap. */
+    bool to_frontbuffer = false;
+  };
+  HdrOutputTarget hdr_output_target_;
+  u32 hdr_frontbuffer_address_ = 0;
+  bool hdr_other_resolve_logged_ = false;
+
   RenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                     IPhysicalMemory& memory, u32 draw_resolution_scale_x,
                     u32 draw_resolution_scale_y)
@@ -495,6 +529,17 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   void GetResolveCopyRectanglesToDump(u32 base, u32 row_length, u32 rows, u32 pitch,
                                       std::vector<ResolveCopyDumpRectangle>& rectangles_out) const;
+  /**
+   * For backends using host render targets, at the start of a color resolve: learns which render
+   * target the guest resolves into the frontbuffer, and for every resolve whose range that promoted
+   * render target owns (the frontbuffer, and others such as a save thumbnail), makes resolve_info
+   * read it as k_2_10_10_10_FLOAT, so the guest copy is converted from float16 instead of being
+   * decoded in the guest's 32bpp format. No-op with hdr_output off.
+   *
+   * @param rectangles_out Receives the render targets dumped for the range.
+   */
+  HdrOutputResolve PrepareHdrOutputResolve(draw_state::ResolveRequest& resolve_info,
+                                           std::vector<ResolveCopyDumpRectangle>& rectangles_out);
   void GetResolveCopyDispatchesToDump(u32 base, u32 row_length, u32 rows, u32 pitch,
                                       std::vector<ResolveCopyDumpRectangle>& rectangles_out,
                                       std::vector<ResolveCopyDispatch>& dispatches_out) const;
