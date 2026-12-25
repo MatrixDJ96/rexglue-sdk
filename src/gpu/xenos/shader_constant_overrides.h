@@ -29,14 +29,32 @@
 #pragma once
 
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 #include <rex/types.h>
 
 namespace rex::gpu {
+
+/** Reads a shader hash in hex, with or without 0x. Nothing when any other text is in it. */
+inline std::optional<u64> ParseShaderHash(std::string_view text) {
+  if (text.starts_with("0x") || text.starts_with("0X")) {
+    text.remove_prefix(2);
+  }
+  u64 hash = 0;
+  const char* const text_end = text.data() + text.size();
+  const auto [end, error] = std::from_chars(text.data(), text_end, hash, 16);
+  if (error != std::errc{} || end != text_end) {
+    return std::nullopt;
+  }
+  return hash;
+}
 
 class ShaderConstantOverrides {
  public:

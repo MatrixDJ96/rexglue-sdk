@@ -31,6 +31,14 @@ void Set(u64 map[4], u32 constant) {
 
 }  // namespace
 
+REX_TEST_CASE("A shader hash is read with and without 0x", "[gpu][constant_overrides]") {
+  CHECK(rex::gpu::ParseShaderHash("0F99810F072BF0FC") == kShader);
+  CHECK(rex::gpu::ParseShaderHash("0x0F99810F072BF0FC") == kShader);
+  CHECK_FALSE(rex::gpu::ParseShaderHash(""));
+  CHECK_FALSE(rex::gpu::ParseShaderHash("0x"));
+  CHECK_FALSE(rex::gpu::ParseShaderHash("0F99810F072BF0FC:c1.x*2"));
+}
+
 REX_TEST_CASE("ShaderConstantOverrides parsing", "[gpu][constant_overrides]") {
   SECTION("an empty spec has no entries") {
     const ShaderConstantOverrides overrides("");

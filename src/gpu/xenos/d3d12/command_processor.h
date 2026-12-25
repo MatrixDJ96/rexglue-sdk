@@ -64,6 +64,13 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   const D3D12Settings& GetD3D12Settings() const;
 
+  /**
+   * The host depth bias of the current draw on the host render target path, with the extra units of
+   * depth_bias_shader.
+   */
+  draw_state::D3D10DepthBias GetHostDepthBias(bool primitive_polygonal,
+                                              const Shader* pixel_shader) const;
+
   gpu::d3d12::D3D12Provider& GetD3D12Provider() const {
     return *static_cast<gpu::d3d12::D3D12Provider*>(graphics_system_->GetProvider());
   }
@@ -380,7 +387,8 @@ class D3D12CommandProcessor : public CommandProcessor {
                                 const draw_state::Scissor& scissor, bool primitive_polygonal,
                                 xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                 u32 normalized_color_mask,
-                                u32 bound_depth_and_color_render_target_bits);
+                                u32 bound_depth_and_color_render_target_bits,
+                                const Shader* pixel_shader);
   void UpdateSystemConstantValues(bool shared_memory_is_uav, bool primitive_polygonal,
                                   u32 line_loop_closing_index, xenos::Endian index_endian,
                                   const draw_state::HostViewport& host_viewport,
@@ -660,6 +668,10 @@ class D3D12CommandProcessor : public CommandProcessor {
   RootBindfulExtraParameterIndices current_graphics_root_bindful_extras_;
   /** Bits of the up to date root parameters, reset when a new signature is bound. */
   u32 current_graphics_root_up_to_date_;
+
+  /** The ucode hash in gpu.xenos.depth_bias_shader, 0 for none. */
+  u64 depth_bias_shader_ = 0;
+  ScopeGuard depth_bias_shader_watch_;
 
   DXBCShaderTranslator::SystemConstants system_constants_;
 
