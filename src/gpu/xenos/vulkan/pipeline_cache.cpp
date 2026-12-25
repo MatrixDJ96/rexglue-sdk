@@ -971,6 +971,26 @@ void VulkanPipelineCache::AwaitPipelineCreation() {
   rex::platform::Wait(creation_completion_event_.get(), false);
 }
 
+void VulkanPipelineCache::WaitForPipeline(void* handle) {
+  const auto* pipeline = reinterpret_cast<const Pipeline*>(handle);
+  std::unique_lock<std::mutex> lock(creation_request_lock_);
+  // Help creating the queued pipelines (highest priority first) until the needed one exists, or has
+  // been attempted.
+  while (pipeline->is_placeholder.load(std::memory_order_acquire)) {
+    if (creation_queue_.empty()) {
+      // The pipeline is being created by a background thread - wait for it to finish.
+      creation_finished_cond_.wait(lock);
+      continue;
+    }
+    const PipelineCreationArguments creation_arguments = creation_queue_.top();
+    creation_queue_.pop();
+    lock.unlock();
+    CreateQueuedPipeline(creation_arguments);
+    REX_PERF_INC("pipelines_created_on_gpu_thread");
+    lock.lock();
+  }
+}
+
 void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
     void* handle, VkPipeline& pipeline_out, const IPipelineLayoutProvider*& pipeline_layout_out,
     bool* is_placeholder_out) const {
@@ -3108,16 +3128,22 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
       ++creation_threads_busy_;
     }
 
-    if (!CreatePipeline(creation_arguments)) {
-      // The next draw retries on the command processor thread.
-      creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
-      creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
-    }
+    CreateQueuedPipeline(creation_arguments);
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       --creation_threads_busy_;
     }
+    creation_finished_cond_.notify_all();
+  }
+}
+
+void VulkanPipelineCache::CreateQueuedPipeline(
+    const PipelineCreationArguments& creation_arguments) {
+  if (!CreatePipeline(creation_arguments)) {
+    // The next draw retries on the command processor thread.
+    creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
+    creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
   }
 }
 

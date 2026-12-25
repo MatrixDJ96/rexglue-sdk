@@ -109,6 +109,16 @@ class PipelineCache {
     return reinterpret_cast<const Pipeline*>(handle)->state.load(std::memory_order_acquire);
   }
 
+  /**
+   * Blocks until the pipeline, queued for background creation, has been created or its creation has
+   * failed, creating queued pipelines on the calling thread in priority order in the meantime. Used
+   * instead of skipping a draw whose pipeline isn't ready yet.
+   *
+   * @param handle Handle from ConfigurePipeline.
+   * @return Whether the pipeline is available.
+   */
+  bool WaitForPipeline(void* handle);
+
  private:
   REX_PACKED_STRUCT(ShaderStoredHeader, {
     u64 ucode_data_hash;

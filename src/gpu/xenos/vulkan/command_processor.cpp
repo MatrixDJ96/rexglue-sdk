@@ -3710,6 +3710,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                           pipeline, pipeline_layout_provider, &pipeline_handle)) {
     return draw_fail("configure_pipeline");
   }
+  // Skipping the draw leaves objects missing for that frame and corrupts any texture rendered by
+  // the pass, so wait for the real pipeline instead. Only the first use of a pipeline can stall, as
+  // without async compilation.
+  if (GetXenosSettings().async_pipeline_wait.Get()) {
+    pipeline_cache_->WaitForPipeline(pipeline_handle);
+  }
   bool pipeline_is_placeholder = false;
   // Reload the handle state to see creation that finished or failed since configuration.
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,

@@ -103,6 +103,15 @@ class VulkanPipelineCache {
       const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
   /** Waits until the creation threads have created every queued pipeline. */
   void AwaitPipelineCreation();
+  /**
+   * Blocks until the real pipeline for a handle that currently has an async placeholder has been
+   * created (or its creation has failed), creating queued pipelines on the calling thread in
+   * priority order in the meantime. Used instead of skipping the draw, so objects don't go missing
+   * and render-to-texture passes don't leave stale data.
+   *
+   * @param handle Handle from ConfigurePipeline.
+   */
+  void WaitForPipeline(void* handle);
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                     const IPipelineLayoutProvider*& pipeline_layout_out,
                                     bool* is_placeholder_out = nullptr) const;
@@ -349,6 +358,11 @@ class VulkanPipelineCache {
    * @return True on success.
    */
   bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
+  /**
+   * Creates one pipeline taken from creation_queue_, ending its placeholder state if the real
+   * pipeline can't be created.
+   */
+  void CreateQueuedPipeline(const PipelineCreationArguments& creation_arguments);
   void CreationThread(size_t thread_index);
 
   VulkanCommandProcessor& command_processor_;
@@ -397,6 +411,8 @@ class VulkanPipelineCache {
 
   mutable std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
+  /** Notified after a creation thread finishes a pipeline. */
+  std::condition_variable creation_finished_cond_;
   std::priority_queue<PipelineCreationArguments, std::vector<PipelineCreationArguments>,
                       PipelineCreationArgumentsPriorityComparator>
       creation_queue_;

@@ -2952,6 +2952,60 @@ void PipelineCache::CreationThread(size_t thread_index) {
   }
 }
 
+bool PipelineCache::WaitForPipeline(void* handle) {
+  const Pipeline* target = reinterpret_cast<const Pipeline*>(handle);
+  if (target->state.load(std::memory_order_acquire) != nullptr) {
+    return true;
+  }
+  if (creation_threads_.empty()) {
+    return false;
+  }
+
+  // Help creating the queued pipelines (highest priority first) until the needed one exists, or has
+  // been attempted.
+  while (target->state.load(std::memory_order_acquire) == nullptr) {
+    Pipeline* pipeline_to_create;
+    {
+      std::lock_guard<std::mutex> lock(creation_request_lock_);
+      if (creation_queue_.empty()) {
+        break;
+      }
+      pipeline_to_create = creation_queue_.top();
+      creation_queue_.pop();
+    }
+    PipelineRuntimeDescription runtime_description;
+    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
+      pipeline_to_create->state.store(nullptr, std::memory_order_release);
+    } else {
+      pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
+                                      std::memory_order_release);
+    }
+    if (pipeline_to_create == target) {
+      return target->state.load(std::memory_order_acquire) != nullptr;
+    }
+  }
+  if (target->state.load(std::memory_order_acquire) != nullptr) {
+    return true;
+  }
+
+  // The pipeline may be being created by a background thread - wait for all threads to finish, the
+  // same way as when waiting for all queued pipelines.
+  bool await_creation_completion_event;
+  {
+    std::lock_guard<std::mutex> lock(creation_request_lock_);
+    await_creation_completion_event = creation_threads_busy_ != 0;
+    if (await_creation_completion_event) {
+      creation_completion_event_->Reset();
+      creation_completion_set_event_ = true;
+    }
+  }
+  if (await_creation_completion_event) {
+    creation_request_cond_.notify_one();
+    rex::platform::Wait(creation_completion_event_.get(), false);
+  }
+  return target->state.load(std::memory_order_acquire) != nullptr;
+}
+
 size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
   REX_ASSERT(!creation_threads_.empty());
   size_t created_count = 0;

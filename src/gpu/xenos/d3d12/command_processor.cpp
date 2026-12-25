@@ -2308,7 +2308,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     return false;
   }
   if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
-    return true;
+    // Skipping the draw leaves objects missing for that frame and corrupts any texture rendered by
+    // the skipped pass, so wait for the pipeline instead. Only the first use of a pipeline can
+    // stall, as without async compilation.
+    if (!GetXenosSettings().async_pipeline_wait.Get() ||
+        !pipeline_cache_->WaitForPipeline(pipeline_handle)) {
+      return true;
+    }
   }
 
   // Updating textures may bind pipelines.
