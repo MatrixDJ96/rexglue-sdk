@@ -4254,7 +4254,9 @@ bool VulkanCommandProcessor::IssueCopy() {
 
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
-  if (readback_mode == ReadbackResolveMode::kDisabled) {
+  if (readback_mode == ReadbackResolveMode::kDisabled &&
+      !ShouldForceReadbackResolve(
+          register_file_->values[std::to_underlying(xenos::Register::RB_COPY_DEST_BASE)])) {
     u32 written_address, written_length;
     return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
                                          written_address, written_length);
@@ -4285,7 +4287,12 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
   if (readback_mode == ReadbackResolveMode::kDisabled) {
-    return true;
+    if (!ShouldForceReadbackResolve(written_address)) {
+      return true;
+    }
+    readback_mode = GetXenosSettings().readback_resolve_force_delayed.Get()
+                        ? ReadbackResolveMode::kFast
+                        : ReadbackResolveMode::kFull;
   }
 
   auto acquire_readback_slot = [&](ReadbackBuffer& readback, u32 index, u32 size) -> bool {
@@ -4332,6 +4339,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
     readback.memories[index] = new_memory;
     readback.mapped_data[index] = new_mapping;
     readback.sizes[index] = size;
+    readback.submission_written[index] = 0;
     return true;
   };
 
@@ -4513,29 +4521,23 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
                           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                           VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
 
-  bool use_delayed_sync =
-      readback_mode == ReadbackResolveMode::kFast || readback_mode == ReadbackResolveMode::kSome;
-  u32 read_index = write_index;
-  if (use_delayed_sync) {
-    read_index = 1 - write_index;
-  } else if (!AwaitAllQueueOperationsCompletion()) {
-    return true;
-  }
+  readback.submission_written[write_index] = GetCurrentSubmission();
 
-  bool is_cache_miss = false;
-  if (use_delayed_sync && (readback.buffers[read_index] == VK_NULL_HANDLE ||
-                           written_length > readback.sizes[read_index] ||
-                           readback.mapped_data[read_index] == nullptr)) {
-    is_cache_miss = true;
-    read_index = write_index;
-    if (!AwaitAllQueueOperationsCompletion()) {
-      return true;
+  const u32 previous_index = 1 - write_index;
+  const bool previous_written = readback.submission_written[previous_index] != 0;
+  readback.current_index = previous_index;
+  if (readback_mode != ReadbackResolveMode::kSome || !previous_written) {
+    const u32 read_index = readback_mode != ReadbackResolveMode::kFull && previous_written
+                               ? previous_index
+                               : write_index;
+    // Async submission can leave the previous copy in flight.
+    const u64 read_submission = readback.submission_written[read_index];
+    if (read_submission > submission_completed_) {
+      CheckSubmissionFenceAndDeviceLoss(read_submission);
+      if (read_submission > submission_completed_) {
+        return true;
+      }
     }
-  }
-
-  bool should_copy = (readback_mode == ReadbackResolveMode::kSome) ? is_cache_miss : true;
-  if (should_copy && readback.buffers[read_index] != VK_NULL_HANDLE &&
-      written_length <= readback.sizes[read_index] && readback.mapped_data[read_index] != nullptr) {
     VkMappedMemoryRange readback_memory_range = {};
     readback_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
     readback_memory_range.memory = readback.memories[read_index];
@@ -4548,8 +4550,6 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
       std::memcpy(destination, readback.mapped_data[read_index], written_length);
     }
   }
-
-  readback.current_index = 1 - readback.current_index;
   return true;
 }
 

@@ -30,6 +30,7 @@
 #include "gpu/xenos/fable2/fable2_terrain_tess.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/physical_memory.h"
+#include "gpu/xenos/readback_addresses.h"
 #include "gpu/xenos/xenos_counters.h"
 #include <rex/xenos/texture.h>
 #include "gpu/xenos/sampler_info.h"
@@ -324,6 +325,29 @@ std::optional<PhysicalRange> CommandProcessor::ComputeMemexportOnCPU(
     return std::nullopt;
   }
   return PhysicalRange{written_start, written_length};
+}
+
+bool CommandProcessor::ShouldForceReadbackResolve(u32 address) const {
+  // The hero/dog EDRAM-resolve copy is issued as a PM4_DRAW_INDX_2 draw (see the
+  // `may_require_readback_resolve_` set in the draw opcode dispatch). Regular
+  // PM4_DRAW_INDX draws can also be a kRectangleList/3 copy to the same
+  // destination (the game sampling that texture mid-frame); reading those back
+  // captures a mid-update state and makes the dog look red / shifting.
+  if (!may_require_readback_resolve_) {
+    return false;
+  }
+
+  // Only the full-texture blit should force a readback, matching the femtofork's
+  // detection: a fullscreen kRectangleList draw with 3 indices that copies to the
+  // texture base. The dog's texture is touched by extra / partial copies near the
+  // same region; reading those back mid-update makes it look glitchy / shifting.
+  const auto vgt = register_file_->Get<xenos::reg::VGT_DRAW_INITIATOR>();
+  if (vgt.prim_type != xenos::PrimitiveType::kRectangleList || vgt.num_indices != 3) {
+    return false;
+  }
+
+  return IsReadbackAddressListed(GetXenosSettings().readback_resolve_force_addresses.Get(),
+                                 address);
 }
 
 const XenosSettings& CommandProcessor::GetXenosSettings() const {
@@ -1479,12 +1503,19 @@ bool CommandProcessor::ExecutePacketType3_DRAW_INDX(memory::RingBuffer* reader, 
   }
   u32 viz_query_condition = reader->ReadAndSwap<u32>();
   --count_remaining;
+  // PM4_DRAW_INDX is a regular indexed draw (may carry a viz query token). The
+  // hero/dog EDRAM-resolve copy is NOT issued with this opcode, so never
+  // force-readback from it.
+  may_require_readback_resolve_ = false;
   return ExecutePacketType3Draw(reader, packet, "PM4_DRAW_INDX", viz_query_condition,
                                 count_remaining);
 }
 
 bool CommandProcessor::ExecutePacketType3_DRAW_INDX_2(memory::RingBuffer* reader, u32 packet,
                                                       u32 count) {
+  // This is the opcode the EDRAM-resolve copy (e.g. the hero/dog texture blit)
+  // is issued with, so it is the only one that may force a readback.
+  may_require_readback_resolve_ = true;
   return ExecutePacketType3Draw(reader, packet, "PM4_DRAW_INDX_2", 0, count);
 }
 

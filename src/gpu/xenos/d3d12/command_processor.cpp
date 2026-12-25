@@ -2787,7 +2787,9 @@ bool D3D12CommandProcessor::IssueCopy() {
   }
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
-  if (readback_mode == ReadbackResolveMode::kDisabled) {
+  if (readback_mode == ReadbackResolveMode::kDisabled &&
+      !ShouldForceReadbackResolve(
+          register_file_->values[std::to_underlying(xenos::Register::RB_COPY_DEST_BASE)])) {
     u32 written_address, written_length;
     return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
                                          written_address, written_length);
@@ -2808,6 +2810,15 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
 
   if (!GetPhysicalForWrite(physical_memory_, written_address, written_length)) {
     return true;
+  }
+
+  ReadbackResolveMode readback_mode =
+      GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
+  if (readback_mode == ReadbackResolveMode::kDisabled) {
+    if (!ShouldForceReadbackResolve(written_address)) {
+      return true;
+    }
+    readback_mode = ReadbackResolveMode::kFull;
   }
 
   bool is_scaled = texture_cache_->IsDrawResolutionScaled();
@@ -2838,6 +2849,7 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
     }
     rb.buffers[write_index] = buffer;
     rb.sizes[write_index] = size;
+    rb.submission_written[write_index] = 0;
     D3D12_RANGE read_range = {0, size};
     if (FAILED(buffer->Map(0, &read_range, &rb.mapped_data[write_index]))) {
       REXGPU_ERROR("Failed to persistently map resolve readback buffer");
@@ -2980,37 +2992,33 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
                                                written_address, written_length);
   }
 
-  ReadbackResolveMode readback_mode =
-      GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
-  bool use_delayed_sync =
-      readback_mode == ReadbackResolveMode::kFast || readback_mode == ReadbackResolveMode::kSome;
-  u32 read_index = write_index;
-  if (use_delayed_sync) {
-    read_index = 1 - write_index;
-  } else if (!AwaitAllQueueOperationsCompletion()) {
+  rb.submission_written[write_index] = submission_current_;
+
+  const u32 previous_index = 1 - write_index;
+  const bool previous_written = rb.submission_written[previous_index] != 0 &&
+                                rb.mapped_data[previous_index] &&
+                                written_length <= rb.sizes[previous_index];
+  rb.current_index = previous_index;
+  if (readback_mode == ReadbackResolveMode::kSome && previous_written) {
     return true;
   }
-
-  bool is_cache_miss = false;
-  if (use_delayed_sync && (!rb.buffers[read_index] || written_length > rb.sizes[read_index] ||
-                           !rb.mapped_data[read_index])) {
-    is_cache_miss = true;
-    read_index = write_index;
-    if (!AwaitAllQueueOperationsCompletion()) {
+  const u32 read_index = readback_mode != ReadbackResolveMode::kFull && previous_written
+                             ? previous_index
+                             : write_index;
+  // The previous copy can still be in flight.
+  const u64 read_submission = rb.submission_written[read_index];
+  if (read_submission > submission_completed_) {
+    CheckSubmissionFence(read_submission);
+    if (read_submission > submission_completed_) {
       return true;
     }
   }
-
-  bool should_copy = (readback_mode == ReadbackResolveMode::kSome) ? is_cache_miss : true;
-  if (should_copy && rb.buffers[read_index] && written_length <= rb.sizes[read_index] &&
-      rb.mapped_data[read_index]) {
+  if (rb.mapped_data[read_index]) {
     u8* destination = GetPhysicalForWrite(physical_memory_, written_address, written_length);
     if (destination) {
-      std::memcpy(destination, static_cast<u8*>(rb.mapped_data[read_index]), written_length);
+      std::memcpy(destination, rb.mapped_data[read_index], written_length);
     }
   }
-
-  rb.current_index = 1 - rb.current_index;
   return true;
 }
 

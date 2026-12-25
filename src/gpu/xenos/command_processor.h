@@ -204,7 +204,16 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   void InvalidateVertexBufferResidencyRange(u32 first_vfetch, u32 last_vfetch);
 
-  u32 occlusion_query_cursor_ = 0;
+  /**
+   * Set by the PM4 draw opcode dispatch: true for PM4_DRAW_INDX_2 (the
+   * EDRAM-resolve copy the hero/dog texture blit uses), false for PM4_DRAW_INDX.
+   * The force-readback gate requires this, otherwise regular indexed draws that
+   * also happen to be a kRectangleList/3 copy to the same destination (the game
+   * sampling that texture mid-frame) would trigger a readback of a mid-update
+   * state, making the dog look red / shifting.
+   */
+  bool may_require_readback_resolve_ = false;
+
   u64 vertex_buffers_in_sync_[2] = {};
 
   struct IndexBuffer {
@@ -412,6 +421,11 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * nullopt, having written nothing, otherwise.
    */
   std::optional<PhysicalRange> ComputeMemexportOnCPU(const Shader& vertex_shader) const;
+  /**
+   * True when a resolve to guest base address `address` should be force-read back to
+   * guest memory even with readback_resolve disabled (readback_resolve_force_addresses).
+   */
+  bool ShouldForceReadbackResolve(u32 address) const;
 
   TitleInfo title_info_;
   IPhysicalMemory& physical_memory_;
