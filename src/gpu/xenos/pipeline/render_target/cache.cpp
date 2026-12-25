@@ -862,6 +862,120 @@ std::optional<RenderTargetCache::ResolveSource> RenderTargetCache::FindResolveSo
   return source;
 }
 
+std::optional<RenderTargetCache::ClearTarget> RenderTargetCache::FindClearThrough4xViewTarget(
+    u32 view_base_tiles, u32 view_pitch_tiles, const Transfer::Rectangle& view_rectangle,
+    bool is_depth, u32 format) const {
+  if (GetPath() != Path::kHostRenderTargets || IsDrawResolutionScaled() || !view_pitch_tiles ||
+      !view_rectangle.width_pixels || !view_rectangle.height_pixels) {
+    return std::nullopt;
+  }
+  // 4x: 40 x 8 pixels per tile.
+  constexpr u32 kViewTileWidth = xenos::kEDRAMTileWidthSamples >> 1;
+  constexpr u32 kViewTileHeight = xenos::kEDRAMTileHeightSamples >> 1;
+  const u32 left = view_rectangle.x_pixels;
+  const u32 top = view_rectangle.y_pixels;
+  if (left + view_rectangle.width_pixels > view_pitch_tiles * kViewTileWidth) {
+    return std::nullopt;
+  }
+  const u32 first_tile =
+      (view_base_tiles + (top / kViewTileHeight) * view_pitch_tiles + left / kViewTileWidth) &
+      (xenos::kEDRAMTileCount - 1);
+  const auto usable = [&](const RenderTargetKey& key) {
+    return !key.IsEmpty() && key.msaa_samples < xenos::MSAASamples::k4X && !key.Is64bpp() &&
+           key.pitch_tiles_at_32bpp == view_pitch_tiles && key.base_tiles <= view_base_tiles &&
+           !((view_base_tiles - key.base_tiles) % view_pitch_tiles);
+  };
+  const auto find = [&](const RenderTargetKey& key) -> RenderTarget* {
+    auto found = render_targets_.find(key);
+    return found != render_targets_.end() ? found->second.get() : nullptr;
+  };
+  RenderTarget* owner = nullptr;
+  auto it = ownership_ranges_.upper_bound(first_tile);
+  if (it != ownership_ranges_.begin()) {
+    --it;
+    if (usable(it->second.render_target)) {
+      owner = find(it->second.render_target);
+    }
+  }
+  // Typically the memory last held a 64bpp target or another 4x view; clear
+  // into the target that has the view's layout apart from the sample count.
+  const auto find_at_view = [&](bool key_is_depth, u32 key_format) -> RenderTarget* {
+    for (xenos::MSAASamples samples : {xenos::MSAASamples::k1X, xenos::MSAASamples::k2X}) {
+      RenderTargetKey key;
+      key.base_tiles = view_base_tiles;
+      key.pitch_tiles_at_32bpp = view_pitch_tiles;
+      key.msaa_samples = samples;
+      key.is_depth = static_cast<u32>(key_is_depth);
+      key.resource_format = key_format;
+      if (RenderTarget* found = find(key)) {
+        return found;
+      }
+    }
+    return nullptr;
+  };
+  if (!owner) {
+    owner = find_at_view(is_depth, is_depth
+                                       ? format
+                                       : static_cast<u32>(GetColorResourceFormat(
+                                             static_cast<xenos::ColorRenderTargetFormat>(format))));
+  }
+  if (!owner && is_depth) {
+    // No depth target there: memory a depth clear prepares is often used as
+    // color next (Direct3D 9 clears color surfaces through depth views too);
+    // the value is the same 32 bits in either.
+    for (xenos::ColorRenderTargetFormat color_format :
+         {xenos::ColorRenderTargetFormat::k_8_8_8_8, xenos::ColorRenderTargetFormat::k_2_10_10_10,
+          xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT}) {
+      owner = find_at_view(false, static_cast<u32>(GetColorResourceFormat(color_format)));
+      if (owner) {
+        break;
+      }
+    }
+  }
+  if (!owner) {
+    return std::nullopt;
+  }
+  const RenderTargetKey owner_key = owner->GetKey();
+  const u32 y_scale_log2 = static_cast<u32>(owner_key.msaa_samples == xenos::MSAASamples::k1X);
+  const u32 owner_tile_height = xenos::kEDRAMTileHeightSamples >>
+                                static_cast<u32>(owner_key.msaa_samples >= xenos::MSAASamples::k2X);
+  const u32 row_offset = (view_base_tiles - owner_key.base_tiles) / view_pitch_tiles;
+  Transfer::Rectangle rectangle;
+  rectangle.x_pixels = left << 1;
+  rectangle.y_pixels = row_offset * owner_tile_height + (top << y_scale_log2);
+  rectangle.width_pixels = view_rectangle.width_pixels << 1;
+  rectangle.height_pixels = view_rectangle.height_pixels << y_scale_log2;
+  // Within the render target (which may reach around the end of EDRAM once).
+  if (rectangle.y_pixels + rectangle.height_pixels >
+          GetRenderTargetHeight(owner_key.pitch_tiles_at_32bpp, owner_key.msaa_samples) ||
+      ((rectangle.y_pixels + rectangle.height_pixels - 1) / owner_tile_height + 1) *
+              view_pitch_tiles >
+          xenos::kEDRAMTileCount) {
+    return std::nullopt;
+  }
+  return ClearTarget{owner, rectangle};
+}
+
+void RenderTargetCache::TakeOwnershipForClear(const ClearTarget& target,
+                                              std::vector<Transfer>& transfers_out) {
+  transfers_out.clear();
+  const RenderTargetKey target_key = target.render_target->GetKey();
+  const Transfer::Rectangle& rectangle = target.rectangle;
+  const u32 pitch_tiles = target_key.pitch_tiles_at_32bpp;
+  const u32 y_log2 = static_cast<u32>(target_key.msaa_samples >= xenos::MSAASamples::k2X);
+  const u32 start_tiles =
+      ((rectangle.y_pixels << y_log2) / xenos::kEDRAMTileHeightSamples) * pitch_tiles +
+      rectangle.x_pixels / xenos::kEDRAMTileWidthSamples;
+  const u32 end_tiles =
+      (((rectangle.y_pixels + rectangle.height_pixels - 1) << y_log2) /
+       xenos::kEDRAMTileHeightSamples) *
+          pitch_tiles +
+      (rectangle.x_pixels + rectangle.width_pixels - 1) / xenos::kEDRAMTileWidthSamples + 1;
+  // Keeps the render target from being given to another surface.
+  target.render_target->SetLastUseFrame(GetRenderTargetUseFrame());
+  ChangeOwnership(target_key, start_tiles, end_tiles - start_tiles, &transfers_out, &rectangle);
+}
+
 bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     const draw_state::ResolveRequest& resolve_info, Transfer::Rectangle& clear_rectangle_out,
     RenderTarget*& depth_render_target_out, std::vector<Transfer>& depth_transfers_out,

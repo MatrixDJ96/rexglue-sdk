@@ -527,6 +527,35 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   std::optional<ResolveSource> FindResolveSource(
       const draw_state::ResolveRequest& resolve_info) const;
 
+  struct ClearTarget {
+    RenderTarget* render_target;
+    Transfer::Rectangle rectangle;
+  };
+  /**
+   * Direct3D 9 on the Xbox 360 clears a surface by drawing a rectangle through
+   * a 4x multisampled view of the same EDRAM memory (four samples written per
+   * pixel). Finds the host render target that currently owns the memory under
+   * such a view and lays it out the same way apart from the sample count, so
+   * the clear can be applied to it directly instead of to a render target for
+   * the view (which costs a copy into the view and one back out).
+   * Returns nullopt if there is no such render target (then the clear must be
+   * drawn as usual). Changes nothing. If the current owner can't take the clear
+   * (it's a 4x or a 64bpp render target, or laid out differently), an existing
+   * 1x or 2x render target at the view's own base and pitch is used instead.
+   *
+   * @param view_rectangle The cleared rectangle in the view's pixels.
+   * @param is_depth Whether the view is depth. Its clear may go to a color render target.
+   * @param format The guest depth or color format of the view.
+   */
+  std::optional<ClearTarget> FindClearThrough4xViewTarget(u32 view_base_tiles, u32 view_pitch_tiles,
+                                                          const Transfer::Rectangle& view_rectangle,
+                                                          bool is_depth, u32 format) const;
+  /**
+   * Makes the render target the owner of the rectangle's tiles ahead of
+   * clearing it (the rectangle itself is not transferred in).
+   */
+  void TakeOwnershipForClear(const ClearTarget& target, std::vector<Transfer>& transfers_out);
+
   virtual void RequestPixelShaderInterlockBarrier() {}
 
   /** Clears the ownership ranges after a barrier committed interlocked writes to all EDRAM. */

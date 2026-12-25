@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "gpu/xenos/fable2/clear_4x.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
@@ -112,6 +113,14 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool Resolve(IPhysicalMemory& memory, VulkanSharedMemory& shared_memory,
                VulkanTextureCache& texture_cache, u32& written_address_out, u32& written_length_out,
                bool memory_copy_required = true);
+
+  /**
+   * Applies a Direct3D 9 clear through a 4x multisampled view of EDRAM (edram_forward_4x_clears)
+   * straight to the host render targets holding that memory. Must be in a submission.
+   *
+   * @return True when applied: the draw must then be dropped.
+   */
+  bool TryForwardClearThrough4xView(const fable2::ClearThrough4xView& clear);
 
   bool Update(bool is_rasterization_done, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
               u32 normalized_color_mask, const Shader& vertex_shader) override;
