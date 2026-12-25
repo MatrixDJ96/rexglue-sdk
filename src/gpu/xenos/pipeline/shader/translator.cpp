@@ -712,6 +712,65 @@ void ShaderTranslator::TranslateControlFlowInstruction(const ControlFlowInstruct
   }
 }
 
+bool ShaderTranslator::IsPredicatedJumpRedundant(const ParsedJumpInstruction& instr) const {
+  if (instr.type != ParsedJumpInstruction::Type::kPredicated) {
+    return false;
+  }
+  const u32 jump_cf = instr.dword_index;
+  const u32 target_cf = instr.target_address;
+  if (target_cf <= jump_cf + 1) {
+    // Forward only, and the skipped range must not be empty.
+    return false;
+  }
+  const Shader& shader = GetCurrentShader();
+  if (target_cf > (shader.GetCFPairIndexBound() << 1)) {
+    return false;
+  }
+  const std::set<u32>& labels = shader.GetLabelAddresses();
+  const u32* ucode = shader.GetUcodeData().data();
+  for (u32 cf_index = jump_cf + 1; cf_index < target_cf; ++cf_index) {
+    if (labels.contains(cf_index)) {
+      // Something jumps, calls or loops into the range.
+      return false;
+    }
+    ControlFlowInstruction cf_ab[2];
+    UnpackControlFlowInstructions(ucode + size_t{cf_index >> 1} * 3, cf_ab);
+    const ControlFlowInstruction& cf = cf_ab[cf_index & 1];
+    if (cf.GetOpcode() == ControlFlowOpcode::kNop) {
+      continue;
+    }
+    if (cf.GetOpcode() != ControlFlowOpcode::kCondExecPred) {
+      return false;
+    }
+    ParsedExecInstruction exec;
+    ParseControlFlowCondExecPred(cf.cond_exec_pred, cf_index, exec);
+    if (exec.type != ParsedExecInstruction::Type::kPredicated || exec.is_end ||
+        exec.condition == instr.condition) {
+      // Must be a non-ending exec predicated on the opposite condition, so the
+      // range is already skipped by predication for the pixels the jump would
+      // be taken for.
+      return false;
+    }
+    // No ALU instruction in the exec may write the predicate - a later exec in
+    // the range would then depend on a predicate value this jump changed.
+    u32 sequence = exec.sequence;
+    for (u32 instr_index = exec.instruction_address;
+         instr_index < exec.instruction_address + exec.instruction_count;
+         ++instr_index, sequence >>= 2) {
+      if (sequence & 0b01) {
+        continue;  // Fetch, not ALU.
+      }
+      const auto& alu = *reinterpret_cast<const AluInstruction*>(ucode + size_t{instr_index} * 3);
+      if ((xenos::ucode::GetAluVectorOpcodeTraits(alu.GetVectorOpcode()).changed_state |
+           xenos::ucode::GetAluScalarOpcodeTraits(alu.GetScalarOpcode()).changed_state) &
+          xenos::ucode::kAluOpChangedStatePredicate) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 void ParseControlFlowExec(const ControlFlowExecInstruction& cf, u32 cf_index,
                           ParsedExecInstruction& instr) {
   instr.dword_index = cf_index;

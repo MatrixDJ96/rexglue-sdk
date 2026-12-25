@@ -1074,7 +1074,14 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         guest_output_mailbox_index, &guest_output_properties, &guest_output_paint_config));
     if (guest_output_mailbox_index != UINT32_MAX) {
       REX_ASSERT(guest_output_images_[guest_output_mailbox_index].ever_successfully_refreshed);
-      guest_output_image = guest_output_images_[guest_output_mailbox_index].image;
+      // The guest posts blank (never-rendered) mailbox frames while it boots;
+      // such an image has undefined contents and reads back white on some
+      // drivers, which showed as a white flash over the swapchain's black
+      // clear at startup. Present the black clear instead until the guest has
+      // actually drawn into the image at least once.
+      if (guest_output_images_[guest_output_mailbox_index].ever_successfully_refreshed) {
+        guest_output_image = guest_output_images_[guest_output_mailbox_index].image;
+      }
     }
     // Holding the reference makes leaving the consumer critical section safe.
   }
