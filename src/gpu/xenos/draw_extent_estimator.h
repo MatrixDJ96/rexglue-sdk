@@ -59,6 +59,21 @@ class DrawExtentEstimator {
    */
   bool IsDepthOverwritten(const Shader& vertex_shader, u32 height);
 
+  /**
+   * Whether the draw is a single rectangle writing every pixel of a color render target, across the
+   * surface width and down to a height, unconditionally (no blending, alpha test, discard, depth or
+   * stencil test, all components written).
+   *
+   * @param vertex_shader Vertex shader with analyzed ucode.
+   * @param pixel_shader Pixel shader with analyzed ucode.
+   * @param normalized_color_mask Color write mask, 4 bits per render target.
+   * @param index The color render target.
+   * @param height The height to cover in pixels.
+   */
+  bool IsColorOverwritten(const Shader& vertex_shader, const Shader& pixel_shader,
+                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                          u32 normalized_color_mask, u32 index, u32 height);
+
  private:
   struct CoveredArea {
     /** The scissor from the origin, in pixels. */
@@ -77,6 +92,7 @@ class DrawExtentEstimator {
    * three distinct corners of an axis-aligned rectangle.
    */
   bool IsRectangleCovering(const Shader& vertex_shader, const CoveredArea& area);
+
   class PositionYExportSink : public ShaderInterpreter::ExportSink {
    public:
     void Export(xenos::ucode::ExportRegister export_register, const f32* value,

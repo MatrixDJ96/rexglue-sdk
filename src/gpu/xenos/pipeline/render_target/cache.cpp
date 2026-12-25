@@ -565,6 +565,21 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       draw_extent_estimator_.IsDepthOverwritten(vertex_shader, height_used)) {
     last_update_transfers_[0].clear();
   }
+  if (pixel_shader_ && settings_.skip_color_overwrite_transfers.Get()) {
+    // The rectangle and the scissor must cover every row of tiles the
+    // transfers would copy, across the surface width.
+    const u32 tile_height =
+        xenos::kEDRAMTileHeightSamples >> static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X);
+    const u32 height = (height_used + (tile_height - 1)) / tile_height * tile_height;
+    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+      if (!last_update_transfers_[1 + i].empty() &&
+          draw_extent_estimator_.IsColorOverwritten(vertex_shader, *pixel_shader_,
+                                                    normalized_depth_control, normalized_color_mask,
+                                                    i, height)) {
+        last_update_transfers_[1 + i].clear();
+      }
+    }
+  }
   if (settings_.skip_layout_mismatch_transfers.Get()) {
     // Transfers between render targets with different EDRAM layouts carry
     // no usable picture.

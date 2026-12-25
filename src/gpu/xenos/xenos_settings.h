@@ -100,6 +100,11 @@ class XenosSettings : public SettingOwner {
               "Do not copy old depth into a render target for a rectangle that overwrites all "
               "depth and stencil across its width, like a Direct3D 9 depth clear. Up to 80 "
               "pixels at the right edge and one EDRAM tile at the bottom may keep other contents");
+  REX_SETTING(bool, skip_color_overwrite_transfers, false,
+              "Don't copy the previous EDRAM contents into a color render target when the draw "
+              "that needs it is a single rectangle writing every pixel of the copied area "
+              "unconditionally (no blending, alpha test, discard, depth or stencil test, all "
+              "components written). Vulkan only");
   REX_SETTING(bool, skip_layout_mismatch_transfers, false,
               "Don't copy EDRAM contents between two host render targets that lay the same EDRAM "
               "memory out differently (different pitch, sample count or bytes per pixel): the "
