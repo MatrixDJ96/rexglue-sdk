@@ -75,6 +75,16 @@ class XenosSettings : public SettingOwner {
               "Execute the unclipped draw vertex shader on the CPU");
   REX_SETTING(bool, execute_unclipped_draw_vs_on_cpu_with_scissor, false,
               "Execute the unclipped draw vertex shader on the CPU with scissor");
+  REX_SETTING(bool, skip_overwritten_depth_transfers, false,
+              "Do not copy old depth into a render target for a rectangle that overwrites all "
+              "depth and stencil across its width, like a Direct3D 9 depth clear. Up to 80 "
+              "pixels at the right edge and one EDRAM tile at the bottom may keep other contents");
+  REX_SETTING(bool, skip_layout_mismatch_transfers, false,
+              "Don't copy EDRAM contents between two host render targets that lay the same EDRAM "
+              "memory out differently (different pitch, sample count or bytes per pixel): the "
+              "pixels would arrive scrambled, so a game can only be reusing the memory, not the "
+              "picture. Each render target then keeps its own previous contents instead. Copies "
+              "to and from 4x multisampled views, which Direct3D 9 uses for clearing, are kept");
   REX_SETTING(bool, clear_memory_page_state, true,
               "Refresh the page valid state from GPU written memory at frame end. Turning it off "
               "lowers CPU cost but may break memory coherency");

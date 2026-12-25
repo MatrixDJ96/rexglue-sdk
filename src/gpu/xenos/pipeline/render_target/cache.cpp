@@ -561,6 +561,36 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     return true;
   }
 
+  if (!last_update_transfers_[0].empty() && settings_.skip_overwritten_depth_transfers.Get() &&
+      draw_extent_estimator_.IsDepthOverwritten(vertex_shader, height_used)) {
+    last_update_transfers_[0].clear();
+  }
+  if (settings_.skip_layout_mismatch_transfers.Get()) {
+    // Transfers between render targets with different EDRAM layouts carry
+    // no usable picture.
+    for (u32 i = 0; i < edram_bases_sorted_count; ++i) {
+      const u32 rt_bit_index = edram_bases_sorted[i].second;
+      const RenderTargetKey dest_key = rt_keys[rt_bit_index];
+      std::erase_if(last_update_transfers_[rt_bit_index], [dest_key](const Transfer& transfer) {
+        if (!transfer.source) {
+          return false;
+        }
+        const RenderTargetKey source_key = transfer.source->GetKey();
+        const bool layout_mismatch =
+            source_key.pitch_tiles_at_32bpp != dest_key.pitch_tiles_at_32bpp ||
+            source_key.msaa_samples != dest_key.msaa_samples ||
+            source_key.Is64bpp() != dest_key.Is64bpp();
+        // Not when either is 4x multisampled: Direct3D 9 on the Xbox 360
+        // clears a surface through a 4x view of the same memory (four
+        // samples written per pixel), and a cleared area is the same
+        // picture in any layout.
+        const bool clear_alias = source_key.msaa_samples == xenos::MSAASamples::k4X ||
+                                 dest_key.msaa_samples == xenos::MSAASamples::k4X;
+        return layout_mismatch && !clear_alias;
+      });
+    }
+  }
+
   for (u32 i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
     last_update_used_render_targets_[i] =
         (depth_and_color_rts_used_bits & (static_cast<u32>(1) << i)) ? rts[i] : nullptr;

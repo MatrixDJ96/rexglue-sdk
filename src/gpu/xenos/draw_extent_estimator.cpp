@@ -20,6 +20,7 @@
 #include <rex/xenos/ucode.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_extent_estimator.h"
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -44,6 +45,21 @@ void DrawExtentEstimator::PositionYExportSink::Export(xenos::ucode::ExportRegist
     }
     if (value_mask & 0b0100) {
       vertex_kill_ = std::bit_cast<u32>(value[2]);
+    }
+  }
+}
+
+void DrawExtentEstimator::PositionXYExportSink::Export(xenos::ucode::ExportRegister export_register,
+                                                       const f32* value, u32 value_mask) {
+  if (export_register == xenos::ucode::ExportRegister::kVSPosition) {
+    if ((value_mask & 0b0011) == 0b0011) {
+      x = value[0];
+      y = value[1];
+      has_position = true;
+    }
+  } else if (export_register == xenos::ucode::ExportRegister::kVSPointSizeEdgeFlagKillVertex) {
+    if ((value_mask & 0b0100) && (std::bit_cast<u32>(value[2]) & ~(UINT32_C(1) << 31))) {
+      killed = true;
     }
   }
 }
@@ -296,6 +312,103 @@ u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
   }
 
   return max_y;
+}
+
+bool DrawExtentEstimator::IsDepthOverwritten(const Shader& vertex_shader, u32 height) {
+  // A rectangle replacing all depth and stencil from the top left across the
+  // render target's width, whatever was there. Pitches are rounded up, so the
+  // rectangle may stop slightly short of the pitch.
+  constexpr f32 kPitchMargin = 80.0f;
+
+  const xenos::RegisterFile& regs = register_file_;
+
+  auto depth_control = regs.Get<xenos::reg::RB_DEPTHCONTROL>();
+  if (!depth_control.z_enable || !depth_control.z_write_enable ||
+      depth_control.zfunc != xenos::CompareFunction::kAlways || !depth_control.stencil_enable ||
+      depth_control.stencilfunc != xenos::CompareFunction::kAlways ||
+      depth_control.stencilzpass != xenos::StencilOp::kReplace ||
+      regs.Get<xenos::reg::RB_STENCILREFMASK>().stencilwritemask != 0xFF) {
+    return false;
+  }
+
+  const f32 width =
+      static_cast<f32>(regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch) - kPitchMargin;
+  const auto height_f32 = static_cast<f32>(height);
+  return IsRectangleCovering(vertex_shader, {width, height_f32, 0.5f, width, height_f32 - 1.0f});
+}
+
+bool DrawExtentEstimator::IsRectangleCovering(const Shader& vertex_shader,
+                                              const CoveredArea& area) {
+  const xenos::RegisterFile& regs = register_file_;
+  auto initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
+  if (initiator.prim_type != xenos::PrimitiveType::kRectangleList ||
+      initiator.source_select != xenos::SourceSelect::kAutoIndex || initiator.num_indices != 3 ||
+      !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable) {
+    return false;
+  }
+  // Only positions that are window coordinates already.
+  auto vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
+  if (!vte_cntl.vtx_xy_fmt || vte_cntl.vport_x_scale_ena || vte_cntl.vport_x_offset_ena ||
+      vte_cntl.vport_y_scale_ena || vte_cntl.vport_y_offset_ena) {
+    return false;
+  }
+  auto window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
+  if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable &&
+      (window_offset.window_x_offset || window_offset.window_y_offset)) {
+    return false;
+  }
+
+  // Nothing may reject a pixel or a sample inside the rectangle.
+  auto surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
+  if (surface_info.msaa_samples != xenos::MSAASamples::k1X &&
+      (regs[std::to_underlying(xenos::Register::PA_SC_AA_MASK)] & 0xF) != 0xF) {
+    return false;
+  }
+  auto color_control = regs.Get<xenos::reg::RB_COLORCONTROL>();
+  if (regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode != xenos::EDRAMMode::kDepthOnly &&
+      ((color_control.alpha_test_enable &&
+        color_control.alpha_func != xenos::CompareFunction::kAlways) ||
+       color_control.alpha_to_mask_enable)) {
+    return false;
+  }
+  draw_state::Scissor scissor;
+  draw_state::GetScissor(regs, scissor, false);
+  if (scissor.offset[0] || scissor.offset[1] || static_cast<f32>(scissor.extent[0]) < area.width ||
+      static_cast<f32>(scissor.extent[1]) < area.height) {
+    return false;
+  }
+
+  if (!ShaderInterpreter::CanInterpretShader(vertex_shader)) {
+    return false;
+  }
+  const u32 index_offset = regs.Get<xenos::reg::VGT_INDX_OFFSET>().indx_offset;
+  const u32 min_index = regs.Get<xenos::reg::VGT_MIN_VTX_INDX>().min_indx;
+  const u32 max_index = regs.Get<xenos::reg::VGT_MAX_VTX_INDX>().max_indx;
+  PositionXYExportSink vertices[3];
+  shader_interpreter_.SetShader(vertex_shader);
+  for (u32 i = 0; i < 3; ++i) {
+    shader_interpreter_.SetExportSink(&vertices[i]);
+    shader_interpreter_.GetTempRegisters()[0] =
+        static_cast<f32>(std::min(max_index, std::max(min_index, (i + index_offset) & 0xFFFFFF)));
+    shader_interpreter_.Execute();
+  }
+  shader_interpreter_.SetExportSink(nullptr);
+
+  const auto [min_x, max_x] = std::minmax({vertices[0].x, vertices[1].x, vertices[2].x});
+  const auto [min_y, max_y] = std::minmax({vertices[0].y, vertices[1].y, vertices[2].y});
+  u32 corners = 0;
+  for (const PositionXYExportSink& vertex : vertices) {
+    // Three distinct corners of an axis-aligned rectangle (then the fourth
+    // corner the rectangle list adds is the remaining one, and the rectangle
+    // is the bounding box).
+    if (!vertex.has_position || vertex.killed || (vertex.x != min_x && vertex.x != max_x) ||
+        (vertex.y != min_y && vertex.y != max_y)) {
+      return false;
+    }
+    corners |= 1u << ((vertex.x == max_x ? 1 : 0) + (vertex.y == max_y ? 2 : 0));
+  }
+  return std::popcount(corners) == 3 && min_x <= area.start && min_y <= area.start &&
+         max_x >= area.right && max_y >= area.bottom;
 }
 
 }  // namespace rex::gpu

@@ -49,7 +49,34 @@ class DrawExtentEstimator {
    */
   u32 EstimateMaxY(bool try_to_estimate_vertex_max_y, const Shader& vertex_shader);
 
+  /**
+   * Whether the draw is a Direct3D 9 style depth clear (a rectangle replacing
+   * all depth and stencil across the render target's width), so the old depth
+   * does not have to be transferred into the host render target first.
+   *
+   * @param vertex_shader Vertex shader with analyzed ucode.
+   * @param height The height the transfer is bounded to, from EstimateMaxY.
+   */
+  bool IsDepthOverwritten(const Shader& vertex_shader, u32 height);
+
  private:
+  struct CoveredArea {
+    /** The scissor from the origin, in pixels. */
+    f32 width;
+    f32 height;
+    /** The edges in window coordinates, start is for both the left and the top one. */
+    f32 start;
+    f32 right;
+    f32 bottom;
+  };
+  /**
+   * For a draw of a single auto-indexed rectangle (rectangle list with 3
+   * vertices) without clipping: runs the vertex shader on the CPU and returns
+   * whether the rectangle covers the area with every sample. False if it isn't
+   * such a draw, the shader can't be interpreted, or the three vertices aren't
+   * three distinct corners of an axis-aligned rectangle.
+   */
+  bool IsRectangleCovering(const Shader& vertex_shader, const CoveredArea& area);
   class PositionYExportSink : public ShaderInterpreter::ExportSink {
    public:
     void Export(xenos::ucode::ExportRegister export_register, const f32* value,
@@ -72,6 +99,17 @@ class DrawExtentEstimator {
     std::optional<f32> position_w_;
     std::optional<f32> point_size_;
     std::optional<u32> vertex_kill_;
+  };
+
+  class PositionXYExportSink : public ShaderInterpreter::ExportSink {
+   public:
+    void Export(xenos::ucode::ExportRegister export_register, const f32* value,
+                u32 value_mask) override;
+
+    f32 x = 0.0f;
+    f32 y = 0.0f;
+    bool has_position = false;
+    bool killed = false;
   };
 
   const xenos::RegisterFile& register_file_;
