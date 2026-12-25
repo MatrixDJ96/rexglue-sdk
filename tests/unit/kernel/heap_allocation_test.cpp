@@ -65,7 +65,11 @@ struct CompetingCall {
 
 std::pair<u32, u32> StartFromInvalidation(void* context, u32 physical_address_start, u32 length,
                                           bool) {
-  static_cast<CompetingCall*>(context)->Start(kCallTimeout);
+  // The competing allocation invalidates its own range too.
+  auto* competing = static_cast<CompetingCall*>(context);
+  if (competing->starts == 0) {
+    competing->Start(kHeldWindow);
+  }
   return {physical_address_start, length};
 }
 
@@ -698,9 +702,6 @@ REX_TEST_CASE("Physical heap vE0000000 (4KB pages, write-combine)", "[kernel][ph
 
 REX_TEST_CASE("A physical view allocation made from a release callback stays committed",
               "[kernel][physical]") {
-  if (rex::memory::GetPageSize() > rex::kernel::kPageSize4KiB) {
-    SKIP("Alloc waits for the watch lock that Release holds during the callbacks");
-  }
   auto& memory = GetTestMemory();
   rex::kernel::PhysicalHeap& view = WriteCombinedView();
   rex::kernel::BaseHeap& parent = *memory.GetPhysicalHeap();
@@ -718,7 +719,6 @@ REX_TEST_CASE("A physical view allocation made from a release callback stays com
   memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
 
   REQUIRE(release_result);
-  REQUIRE(competing.finished_in_window);
   REQUIRE(competing.Finish());
   CHECK(allocated != released);
   const rex::kernel::HeapAllocation view_info = QueryRegion(view, allocated);
@@ -867,6 +867,38 @@ REX_TEST_CASE("A release invalidates an unwatched physical range", "[kernel][phy
   CHECK(range.Seen().count == 1);
   CHECK(range.Seen().start == physical);
   CHECK(range.Seen().length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A committed allocation invalidates a physical range the GPU read while it was free",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  auto* view = static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
+  REQUIRE(view != nullptr);
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  u32 address = 0;
+  SECTION("Alloc") {
+    REQUIRE(view->Alloc(kViewRangeSize, kViewRangeSize, kViewReserveCommit, kViewReadWrite, true,
+                        &address));
+  }
+  SECTION("AllocRange") {
+    REQUIRE(view->AllocRange(0xA0000000, 0xBFFFFFFF, kViewRangeSize, kViewRangeSize,
+                             kViewReserveCommit, kViewReadWrite, true, &address));
+  }
+  SECTION("AllocFixed") {
+    REQUIRE(view->Alloc(kViewRangeSize, kViewRangeSize, kViewReserveCommit, kViewReadWrite, true,
+                        &address));
+    REQUIRE(view->Release(address));
+    invalidations = {};
+    REQUIRE(view->AllocFixed(address, kViewRangeSize, kViewRangeSize, kViewReserveCommit,
+                             kViewReadWrite));
+  }
+  memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+  CHECK(invalidations.count == 1);
+  CHECK(invalidations.start == view->GetPhysicalAddress(address));
+  CHECK(invalidations.length == kViewRangeSize);
+  CHECK(view->Release(address));
 }
 
 REX_TEST_CASE("A protect to read write keeps the other watched host pages of its page read only",

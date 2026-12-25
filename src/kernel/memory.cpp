@@ -109,6 +109,36 @@ class PendingScribble : public NonCopyable {
   bool enabled_;
   std::array<std::pair<u8*, u32>, 2> ranges_{};
 };
+
+/**
+ * Drops the GPU's cached copies of a range committed in a physical view, after the heap locks are
+ * released. The GPU can read a range while the guest has it free, and such pages are not
+ * write-watched, so its copy is dropped once the guest can write.
+ */
+class PendingInvalidation : public NonCopyable {
+ public:
+  PendingInvalidation(PhysicalHeap& heap, u32 allocation_type)
+      : heap_(heap), enabled_((allocation_type & kMemoryAllocationCommit) != 0) {}
+  ~PendingInvalidation() {
+    if (size_) {
+      heap_.TriggerCallbacks(address_, size_, true, true, true, true);
+    }
+  }
+
+  void Set(u32 address, u32 size) {
+    if (enabled_) {
+      address_ = address;
+      size_ = size;
+    }
+  }
+
+ private:
+  PhysicalHeap& heap_;
+  bool enabled_;
+  u32 address_ = 0;
+  u32 size_ = 0;
+};
+
 struct DeferredLine {
   rex::log::Level level;
   std::string text;
@@ -1928,6 +1958,7 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
   PendingScribble scribble(allocation_type, protect);
+  PendingInvalidation invalidation(*this, allocation_type);
   const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
@@ -1954,6 +1985,7 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
   }
   scribble.Add(*parent_heap_, parent_address, size);
   scribble.Add(*this, address, size);
+  invalidation.Set(address, size);
   *out_address = address;
   return true;
 }
@@ -1964,6 +1996,7 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
   PendingScribble scribble(allocation_type, protect);
+  PendingInvalidation invalidation(*this, allocation_type);
   const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
@@ -2011,6 +2044,7 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   }
   scribble.Add(*parent_heap_, parent_base_address, size);
   scribble.Add(*this, address, size);
+  invalidation.Set(address, size);
 
   return true;
 }
@@ -2023,6 +2057,7 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
   PendingScribble scribble(allocation_type, protect);
+  PendingInvalidation invalidation(*this, allocation_type);
   const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
@@ -2051,6 +2086,7 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   }
   scribble.Add(*parent_heap_, parent_address, size);
   scribble.Add(*this, address, size);
+  invalidation.Set(address, size);
   *out_address = address;
   return true;
 }
@@ -2294,9 +2330,11 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
 }
 
 bool PhysicalHeap::TriggerCallbacks(u32 virtual_address, u32 length, bool is_write,
-                                    bool unwatch_exact_range, bool unprotect) {
+                                    bool unwatch_exact_range, bool unprotect,
+                                    bool invalidate_unwatched) {
   std::lock_guard lock(memory_->watch_mutex_);
-  return TriggerCallbacksLocked(virtual_address, length, is_write, unwatch_exact_range, unprotect);
+  return TriggerCallbacksLocked(virtual_address, length, is_write, unwatch_exact_range, unprotect,
+                                invalidate_unwatched);
 }
 
 bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool is_write,
