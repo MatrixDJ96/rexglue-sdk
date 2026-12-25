@@ -14,6 +14,7 @@ set(REXGPU_XENOS_BASE_SOURCES
     primitive_processor.cpp
     pipeline/render_target/cache.cpp
     shared_memory.cpp
+    tile_merge.cpp
     pipeline/texture/cache.cpp
     host/imgui_overlay.cpp
     host/surface.cpp

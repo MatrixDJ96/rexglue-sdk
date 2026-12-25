@@ -3684,6 +3684,19 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   VulkanShader::VulkanTranslation* vertex_shader_translation;
   VulkanShader::VulkanTranslation* pixel_shader_translation;
   bool memexport_writes_possible = memexport_used_vertex || memexport_used_pixel;
+
+  // A frame rendered in two tiles: the first tile's draws cover the second tile's rows as well, and
+  // the second tile's draws are dropped. The decision only depends on registers and the tile merge
+  // state. Decided before the draw is set up, so a dropped draw costs no primitive processing,
+  // shader translation, texture or sampler work.
+  TileMerge::Draw tile_merge_draw;
+  if (is_rasterization_done && !memexport_used_vertex) {
+    tile_merge_draw = render_target_cache_->GetTileMergeDrawAction(bin_select_, bin_mask_);
+    if (tile_merge_draw.action == TileMerge::DrawAction::kSkip) {
+      return true;
+    }
+  }
+
   // A Direct3D 9 clear drawn through a 4x view of EDRAM: applied straight to the render targets
   // holding that memory, without the draw.
   if (GetXenosSettings().edram_forward_4x_clears.Get()) {
@@ -3892,6 +3905,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
   u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
 
+  // A draw of the second of two merged tiles that the first tile didn't include: the host viewport
+  // and scissor are those it would have without the tile's window offset (the render target cache
+  // has seen the real one).
+  u32& window_offset = (*register_file_)[xenos::Register::PA_SC_WINDOW_OFFSET];
+  const u32 window_offset_saved = window_offset;
+  if (tile_merge_draw.action == TileMerge::DrawAction::kDrawWithoutWindowOffset) {
+    window_offset = 0;
+  }
+
   draw_state::HostViewport viewport_info;
   // maxViewportDimensions alone suffices since viewportBoundsRange[1] is at least twice as large.
   if (host_viewport_cache_.Get(
@@ -3904,7 +3926,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     REX_PERF_INC("host_viewport_recomputed");
   }
 
-  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control, pixel_shader);
+  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control, pixel_shader,
+                     tile_merge_draw.scissor_bottom);
+  window_offset = window_offset_saved;
 
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
@@ -5807,7 +5831,8 @@ void VulkanCommandProcessor::DestroySwapFXAASourceImage() {
 
 void VulkanCommandProcessor::UpdateDynamicState(
     const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, const Shader* pixel_shader) {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, const Shader* pixel_shader,
+    u32 scissor_bottom) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -5835,6 +5860,10 @@ void VulkanCommandProcessor::UpdateDynamicState(
 
   draw_state::Scissor scissor;
   draw_state::GetScissor(regs, scissor);
+  if (scissor_bottom > scissor.offset[1] + scissor.extent[1]) {
+    // The first of two merged tiles: down to the bottom of the frame.
+    scissor.extent[1] = scissor_bottom - scissor.offset[1];
+  }
   scissor.offset[0] *= draw_resolution_scale_x;
   scissor.offset[1] *= draw_resolution_scale_y;
   scissor.extent[0] *= draw_resolution_scale_x;

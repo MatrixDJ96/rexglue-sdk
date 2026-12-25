@@ -111,6 +111,12 @@ class XenosSettings : public SettingOwner {
               "the surface's EDRAM memory, straight to the host render target that holds that "
               "memory, instead of drawing them to a render target for the view and copying the "
               "result back (about 75 copies per frame). Not used with resolution scaling");
+  REX_SETTING(bool, edram_merge_tiles, false,
+              "When the game renders the frame in two tiles (the same draws twice, the second "
+              "time with a window offset, because the frame doesn't fit EDRAM), rasterize the "
+              "first tile's draws over the whole frame and drop the second tile's (Fable II: "
+              "about 850 of 5,000 draws per frame). Not used with resolution scaling. Vulkan "
+              "only");
   REX_SETTING(bool, clear_memory_page_state, true,
               "Refresh the page valid state from GPU written memory at frame end. Turning it off "
               "lowers CPU cost but may break memory coherency");

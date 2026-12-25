@@ -72,6 +72,7 @@ add_executable(
   gpu/pipeline_storage_test.cpp
   gpu/render_target_cache_test.cpp
   gpu/register_copy_test.cpp
+  gpu/tile_merge_test.cpp
   gpu/register_run_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
