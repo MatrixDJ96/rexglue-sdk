@@ -126,7 +126,8 @@ class PipelineCache {
     u32 ucode_dword_count : 31;
     xenos::ShaderType type : 1;
 
-    static constexpr u32 kVersion = 0x20201219;
+    /** The Vulkan driver opens the same file, so the two versions have to match. */
+    static constexpr u32 kVersion = 0x20261017;
   });
 
   // Changing any Pipeline* enum requires bumping PipelineDescription::kVersion.
