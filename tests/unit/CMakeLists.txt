@@ -159,6 +159,7 @@ add_executable(
   base/thread_start_data_test.cpp
   base/thread_priority_test.cpp
   base/thread_time_test.cpp
+  base/thread_name_test.cpp
   base/thread_yield_test.cpp
   base/timer_queue_test.cpp
   base/utf8_test.cpp
