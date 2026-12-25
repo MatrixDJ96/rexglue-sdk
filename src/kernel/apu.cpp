@@ -90,6 +90,8 @@ void APU::WorkerMain() {
                                     std::chrono::milliseconds(500));
     if (result.first == platform::WaitResult::kFailed) {
       REXAPU_WARN("Audio worker: WaitAny failed");
+      // Without a pause a persistent failure spins this thread at 100%.
+      platform::SleepFor(std::chrono::milliseconds(1));
       continue;
     }
 
@@ -101,7 +103,6 @@ void APU::WorkerMain() {
       continue;
     }
 
-    bool pumped = false;
     if (result.first == platform::WaitResult::kSuccess) {
       const auto index = result.second;
       u32 client_callback;
@@ -118,17 +119,16 @@ void APU::WorkerMain() {
             KernelThread::GetCallingThread()->GetThreadState(), client_callback, args,
             std::size(args));
       }
-      pumped = true;
     }
 
     if (!worker_running_) {
       break;
     }
 
-    if (!pumped) {
-      REX_PROFILE_SCOPE_TEXT("apu", "Sleep");
-      platform::SleepFor(std::chrono::milliseconds(500));
-    }
+    // A timeout or an APC ended the wait without a client to pump. The wait
+    // itself already did the waiting, so wait again right away: any sleep
+    // here would leave a permit the device returns meanwhile unserviced for
+    // that long, and the guest would mix nothing until it ended.
   }
   worker_running_ = false;
 }
