@@ -73,7 +73,8 @@ class REX_GPU_XENOS_API XenosPresentation final : public IPresentationHost, publ
    */
   void SetOverlays(ImDrawData& draw_data);
 
-  void Present();
+  /** Returns whether the image reached the window. */
+  bool Present();
 
   void RequestPaint() override {}
   void OnPresenterDetached() override {}

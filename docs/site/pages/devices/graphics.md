@@ -94,7 +94,8 @@ flowchart TD
 
 `BeginPresent` returns false while the window is minimized or the surface is lost, and the loop then waits 5 ms before it tries again. The UI overlays are the UI system's debug, settings, achievements and console windows, which it draws on top of the frame.
 
-`IGraphicsSystem::GetFrameStats` returns `frame_time_ms` and `fps` over the last second, and `frame_count` since launch. A program that presents with its own renderer instead of a driver calls `IGraphicsSystem::ReportFrame` once per present, so these counts stay correct.
+`IGraphicsSystem::GetFrameStats` returns `frame_time_ms` and `fps` over the last second, and `frame_count` and `present_count` since launch. The frames are those that the game finished, also when `gpu.frame_limit` keeps some of them off the window. The presents include those that repeat a frame, so the change of `present_count` in one second is the host frame rate. A program that presents with its own renderer instead of a driver calls `IGraphicsSystem::ReportFrame` once per present, so these counts stay correct.
+
 
 ## MMIO Block
 

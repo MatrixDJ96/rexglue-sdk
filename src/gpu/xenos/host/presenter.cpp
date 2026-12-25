@@ -140,10 +140,10 @@ void Presenter::OnSurfaceResizeFromUIThread() {
   }
 }
 
-void Presenter::PaintFromUIThread(bool force_paint) {
+bool Presenter::PaintFromUIThread(bool force_paint) {
   // The monitor check is explicit because UI frame rate limiting may be tied to OS monitor signals.
   if (!IsSurfaceOnMonitorFromUIThread()) {
-    return;
+    return false;
   }
 
   REX_ASSERT(!is_in_ui_thread_paint_);
@@ -201,7 +201,7 @@ void Presenter::PaintFromUIThread(bool force_paint) {
       host_gpu_loss_callback_(paint_result == PaintResult::kGPULostResponsible, true);
     }
     // The loss callback may have destroyed the presenter, so never touch this afterwards.
-    return;
+    return false;
   }
 
   if (paint_mode_ != PaintMode::kNone) {
@@ -216,6 +216,8 @@ void Presenter::PaintFromUIThread(bool force_paint) {
   if (request_repaint_at_tick || request_repaint_immediately) {
     RequestPaintOrConnectionRecoveryViaWindow(request_repaint_immediately);
   }
+  return paint_result == PaintResult::kPresented ||
+         paint_result == PaintResult::kPresentedSuboptimal;
 }
 
 bool Presenter::RefreshGuestOutput(

@@ -58,6 +58,8 @@ using namespace std::chrono_literals;
 
 struct FakeData {
   std::atomic<bool> every_wait_is_new_frame{true};
+  std::atomic<bool> reaches_window{true};
+  std::atomic<rex::u32> skipped_per_wait{0};
   std::atomic<rex::u32> new_frames{0};
   std::atomic<rex::u32> presents{0};
   std::atomic<rex::u32> ring_calls{0};
@@ -83,6 +85,8 @@ struct FakeData {
       events.clear();
     }
     every_wait_is_new_frame = true;
+    reaches_window = true;
+    skipped_per_wait = 0;
     new_frames = 0;
     presents = 0;
     ring_calls = 0;
@@ -105,7 +109,7 @@ class PlainDriver final : public rex::gpu::IGraphicsDriver {
   }
   void ResizeSurface(rex::u32, rex::u32) override {}
   bool BeginPresent() override { return false; }
-  void EndPresent() override {}
+  bool EndPresent() override { return false; }
   void RenderOverlays(ImDrawData&) override {}
 };
 
@@ -119,10 +123,11 @@ class FakeDriver final : public rex::gpu::IXenosGraphicsDriver {
     std::this_thread::sleep_for(1ms);
     g_fake.Log("wait");
     const bool fresh = g_fake.every_wait_is_new_frame.load();
+    const rex::u32 skipped = fresh ? g_fake.skipped_per_wait.load() : 0;
     if (fresh) {
-      ++g_fake.new_frames;
+      g_fake.new_frames += 1 + skipped;
     }
-    return {fresh};
+    return {fresh, skipped};
   }
   void ResizeSurface(rex::u32 width, rex::u32 height) override {
     g_fake.Log("resize " + std::to_string(width) + " " + std::to_string(height));
@@ -132,9 +137,10 @@ class FakeDriver final : public rex::gpu::IXenosGraphicsDriver {
     return true;
   }
   void RenderOverlays(ImDrawData&) override { g_fake.Log("overlays"); }
-  void EndPresent() override {
+  bool EndPresent() override {
     g_fake.Log("end");
     ++g_fake.presents;
+    return g_fake.reaches_window.load();
   }
 
   void InitializeRingBuffer(rex::u32, rex::u32) override { ++g_fake.ring_calls; }
@@ -342,6 +348,38 @@ REX_TEST_CASE("frame stats count new frames", "[gpu]") {
 
   graphics.ReportFrame();
   CHECK(graphics.GetFrameStats().frame_count == stats.frame_count + 1);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("frame stats count skipped frames and every present", "[gpu]") {
+  GraphicsApp app("fake");
+  g_fake.skipped_per_wait = 2;
+  REQUIRE(app.StartApp());
+  rex::gpu::IGraphicsSystem& graphics = app.GetGraphics();
+  REQUIRE(WaitFor([] { return g_fake.presents.load() >= 5; }));
+  g_fake.every_wait_is_new_frame = false;
+  const rex::u32 settled = g_fake.presents.load();
+  REQUIRE(WaitFor([&] { return g_fake.presents.load() >= settled + 3; }));
+
+  const rex::gpu::FrameStats stats = graphics.GetFrameStats();
+  CHECK(stats.frame_count == g_fake.new_frames.load());
+  CHECK(stats.frame_count > settled);
+  CHECK(stats.present_count >= settled + 2);
+  CHECK(stats.present_count <= g_fake.presents.load());
+
+  const rex::u64 frames = stats.frame_count;
+  graphics.ReportFrame();
+  CHECK(graphics.GetFrameStats().frame_count == frames + 1);
+  CHECK(graphics.GetFrameStats().present_count > stats.present_count);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("frame stats leave out a present that never reached the window", "[gpu]") {
+  GraphicsApp app("fake");
+  g_fake.reaches_window = false;
+  REQUIRE(app.StartApp());
+  REQUIRE(WaitFor([] { return g_fake.presents.load() >= 5; }));
+  CHECK(app.GetGraphics().GetFrameStats().present_count == 0);
   app.Shutdown();
 }
 

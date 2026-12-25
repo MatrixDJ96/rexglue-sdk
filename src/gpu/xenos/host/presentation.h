@@ -57,8 +57,9 @@ class IPresenter : public NonCopyable {
 
   /**
    * @param force True to paint even when nothing changed.
+   * @return True when the image reached the surface.
    */
-  virtual void Paint(bool force) = 0;
+  virtual bool Paint(bool force) = 0;
 
   virtual void RequestOverlayPaint() = 0;
 

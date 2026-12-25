@@ -25,7 +25,8 @@ namespace rex::gpu {
 struct FrameStats {
   f64 frame_time_ms = 0.0; /**< Average time between title frames over the last second. */
   f64 fps = 0.0;
-  u64 frame_count = 0; /**< Title frames since launch. */
+  u64 frame_count = 0;   /**< Title frames since launch. */
+  u64 present_count = 0; /**< Presents to the window since launch, with or without a new frame. */
 };
 
 class REX_GPU_API GraphicsSettings final : public SettingOwner {
@@ -57,7 +58,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
@@ -66,7 +67,8 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
   virtual std::string GetDriverName() const = 0;
 
   /**
-   * Counts one title frame, for a project that presents with its own renderer. Any thread.
+   * Counts one title frame and its present, for a project that presents with its own renderer.
+   * Any thread.
    */
   virtual void ReportFrame() = 0;
 

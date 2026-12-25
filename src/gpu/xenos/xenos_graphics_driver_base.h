@@ -78,7 +78,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   FrameStatus WaitForFrame(u32 timeout_ms) override;
   void ResizeSurface(u32 width, u32 height) override;
   [[nodiscard]] bool BeginPresent() override;
-  void EndPresent() override;
+  bool EndPresent() override;
   void RenderOverlays(ImDrawData& draw_data) override;
   void InitializeRingBuffer(u32 address, u32 size_log2) override;
   void EnableReadPointerWriteBack(u32 address, u32 block_size_log2) override;

@@ -65,9 +65,10 @@ void XenosPresentation::SetOverlays(ImDrawData& draw_data) {
   draw_data_ = &draw_data;
 }
 
-void XenosPresentation::Present() {
-  presenter_->Paint(true);
+bool XenosPresentation::Present() {
+  const bool presented = presenter_->Paint(true);
   draw_data_ = nullptr;
+  return presented;
 }
 
 void XenosPresentation::Draw(OverlayDrawContext& context) {

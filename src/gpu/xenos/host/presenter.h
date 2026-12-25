@@ -127,7 +127,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
     OnSurfaceMonitorUpdateFromUIThread(old_monitor_potentially_disconnected);
   }
   void OnSurfaceResize() override { OnSurfaceResizeFromUIThread(); }
-  void Paint(bool force) override { PaintFromUIThread(force); }
+  bool Paint(bool force) override { return PaintFromUIThread(force); }
 
   /**
    * Refreshes the guest output image through the refresher callback.
@@ -178,7 +178,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
    *
    * @param force_paint True to paint even when no paint was requested.
    */
-  void PaintFromUIThread(bool force_paint = false);
+  bool PaintFromUIThread(bool force_paint = false);
 
   enum class PaintResult : u8 {
     kPresented,
