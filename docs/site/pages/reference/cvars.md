@@ -256,6 +256,8 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.native_2x_msaa` | `bool` | `true` |  | Use native 2x MSAA. |
 | `gpu.xenos.depth_float24_round` | `bool` | `false` |  | Round float24 depth values. |
 | `gpu.xenos.depth_float24_convert_in_pixel_shader` | `bool` | `false` |  | Convert float24 depth in the pixel shader. |
+| `gpu.xenos.depth_bias_shader` | `string` | `""` |  | Ucode hash in hex of one pixel shader. Its draws get `gpu.xenos.depth_bias_shader_units` more depth bias, for layers that relied on exact ties in the guest's 24-bit float depth and flicker on the 32-bit host depth. Only for the `rtv` path of Direct3D 12 and the `fbo` path of Vulkan. |
+| `gpu.xenos.depth_bias_shader_units` | `i32` | `0` |  | Constant depth bias in host units added for `gpu.xenos.depth_bias_shader`. |
 | `gpu.xenos.depth_transfer_not_equal_test` | `bool` | `true` |  | Use the not equal test for depth transfer. |
 | `gpu.xenos.gamma_render_target_as_unorm16` | `bool` | `true` |  | Use R16G16B16A16_UNORM for gamma render targets. |
 | `gpu.xenos.snorm16_render_target_full_range` | `bool` | `true` |  | Use the full range for SNORM16 render targets. |

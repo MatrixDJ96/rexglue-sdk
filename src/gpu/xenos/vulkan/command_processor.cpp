@@ -1779,6 +1779,14 @@ bool VulkanCommandProcessor::SetupContext() {
               ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
         });
       });
+  depth_bias_shader_watch_ =
+      graphics_system_->depth_bias_shader.Bind([this](const std::string& text) {
+        const std::optional<u64> hash = ParseShaderHash(text);
+        if (!hash && !text.empty()) {
+          REXGPU_WARN("gpu.xenos.depth_bias_shader: '{}' is not a shader hash in hex", text);
+        }
+        CallInThread([this, hash]() { depth_bias_shader_ = hash.value_or(0); });
+      });
 
   return true;
 }
@@ -3792,7 +3800,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     REX_PERF_INC("host_viewport_recomputed");
   }
 
-  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control);
+  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control, pixel_shader);
 
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
@@ -5772,7 +5780,7 @@ void VulkanCommandProcessor::DestroySwapFXAASourceImage() {
 
 void VulkanCommandProcessor::UpdateDynamicState(
     const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, const Shader* pixel_shader) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -5819,6 +5827,13 @@ void VulkanCommandProcessor::UpdateDynamicState(
         regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format == xenos::DepthRenderTargetFormat::kD24S8
             ? draw_state::kD3D10PolygonOffsetFactorUnorm24
             : draw_state::kD3D10PolygonOffsetFactorFloat24;
+    // Extra bias for a pixel shader whose geometry relies on exact depth ties in the guest's 24-bit
+    // depth (depth_bias_shader).
+    if (depth_bias_shader_ != 0 && pixel_shader != nullptr &&
+        pixel_shader->GetUcodeDataHash() == depth_bias_shader_) {
+      depth_bias_constant_factor +=
+          static_cast<f32>(GetXenosSettings().depth_bias_shader_units.Get());
+    }
     // Non square resolution scaling takes the max scale, as extra bias beats Z fighting.
     depth_bias_slope_factor *=
         xenos::kPolygonOffsetScaleSubpixelUnit *

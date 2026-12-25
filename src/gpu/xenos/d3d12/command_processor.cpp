@@ -64,6 +64,18 @@ D3D12CommandProcessor::~D3D12CommandProcessor() = default;
 const D3D12Settings& D3D12CommandProcessor::GetD3D12Settings() const {
   return static_cast<const D3D12XenosGraphicsDriver*>(graphics_system_)->GetD3D12Settings();
 }
+draw_state::D3D10DepthBias D3D12CommandProcessor::GetHostDepthBias(
+    bool primitive_polygonal, const Shader* pixel_shader) const {
+  draw_state::D3D10DepthBias depth_bias =
+      draw_state::GetD3D10DepthBias(*register_file_, primitive_polygonal);
+  // Extra bias for a pixel shader whose geometry relies on exact depth ties in the guest's 24-bit
+  // depth (depth_bias_shader).
+  if (depth_bias_shader_ != 0 && pixel_shader != nullptr &&
+      pixel_shader->GetUcodeDataHash() == depth_bias_shader_) {
+    depth_bias.constant += GetXenosSettings().depth_bias_shader_units.Get();
+  }
+  return depth_bias;
+}
 
 namespace {
 
@@ -1540,6 +1552,15 @@ bool D3D12CommandProcessor::SetupContext() {
           cbuffer_binding_float_pixel_.up_to_date = false;
         });
       });
+  depth_bias_shader_watch_ =
+      graphics_system_->depth_bias_shader.Bind([this](const std::string& text) {
+        const std::optional<u64> hash = ParseShaderHash(text);
+        if (!hash && !text.empty()) {
+          REXGPU_WARN("gpu.xenos.depth_bias_shader: '{}' is not a shader hash in hex", text);
+        }
+        CallInThread([this, hash]() { depth_bias_shader_ = hash.value_or(0); });
+      });
+
   return true;
 }
 
@@ -2366,7 +2387,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   scissor.extent[1] *= draw_resolution_scale_y;
 
   UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control,
-                           normalized_color_mask, bound_depth_and_color_render_target_bits);
+                           normalized_color_mask, bound_depth_and_color_render_target_bits,
+                           pixel_shader);
 
   UpdateSystemConstantValues(memexport_used, primitive_polygonal,
                              primitive_processing_result.line_loop_closing_index,
@@ -3401,7 +3423,8 @@ void D3D12CommandProcessor::ClearCommandAllocatorCache() {
 void D3D12CommandProcessor::UpdateFixedFunctionState(
     const draw_state::HostViewport& viewport_info, const draw_state::Scissor& scissor,
     bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits) {
+    u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
+    const Shader* pixel_shader) {
   REX_PROFILE_SCOPE("gpu");
 
   D3D12_VIEWPORT viewport;
@@ -3479,7 +3502,7 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
     // Guest pipelines have the dynamic depth bias flag here, and the pipeline is already bound.
     if (GetD3D12Provider().IsDynamicDepthBiasSupported()) {
       const draw_state::D3D10DepthBias depth_bias =
-          draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+          GetHostDepthBias(primitive_polygonal, pixel_shader);
       const f32 depth_bias_constant = static_cast<f32>(depth_bias.constant);
       // The values the pipeline cache bakes without the dynamic depth bias.
       const f32 depth_bias_slope_scaled =

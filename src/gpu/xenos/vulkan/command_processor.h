@@ -566,7 +566,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   void DestroySwapFXAASourceImage();
 
   void UpdateDynamicState(const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control);
+                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                          const Shader* pixel_shader);
   /**
    * Updates the system constants. W0 division follows PA_CL_VTE_CNTL. Bit 8 VTX_XY_FMT true
    * means incoming XY are already multiplied by 1/W0, false means multiply. Bit 9 VTX_Z_FMT is
@@ -917,6 +918,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   /** The entry whose overrides are in the current pixel float constant buffer (null = none). */
   const ShaderConstantOverrides::Entry* current_pixel_constant_override_ = nullptr;
   ScopeGuard pixel_constant_overrides_watch_;
+  /** The ucode hash in gpu.xenos.depth_bias_shader, 0 for none. */
+  u64 depth_bias_shader_ = 0;
+  ScopeGuard depth_bias_shader_watch_;
 
   SPIRVShaderTranslator::SystemConstants system_constants_;
 

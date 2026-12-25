@@ -140,6 +140,14 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,
               "Convert float24 depth in pixel shader");
+  REX_SETTING(std::string, depth_bias_shader, "",
+              "Guest pixel shader ucode hash (hex) whose draws get depth_bias_shader_units of "
+              "extra host depth bias, for geometry that relies on exact ties in the guest's "
+              "24-bit float depth (Z fighting on the host's 32-bit depth). Host render target "
+              "path only");
+  REX_SETTING(i32, depth_bias_shader_units, 0,
+              "Extra depth bias units (in the host API's constant depth bias units) for "
+              "depth_bias_shader");
   REX_SETTING(bool, depth_transfer_not_equal_test, true,
               "Use the not equal test for depth transfer");
   REX_SETTING(bool, gamma_render_target_as_unorm16, true,
