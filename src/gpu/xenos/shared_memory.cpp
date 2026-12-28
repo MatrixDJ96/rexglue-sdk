@@ -20,6 +20,7 @@
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include "gpu/xenos/shared_memory.h"
+#include "gpu/xenos/frame_events.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/hash.h>
 #include <rex/math.h>
@@ -653,11 +654,14 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
     RemoveUnchangedUploadRanges();
   }
 
-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
   u64 upload_pages = 0;
   for (const std::pair<u32, u32>& upload_range : upload_ranges_) {
     upload_pages += upload_range.second;
   }
+  if (upload_pages) {
+    CountFrameEvent(g_frame_events.upload_bytes, upload_pages << page_size_log2_);
+  }
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
   REX_PERF_ADD("shared_memory_upload_bytes", static_cast<i64>(upload_pages << page_size_log2_));
   REX_PERF_ADD("shared_memory_upload_ranges", static_cast<i64>(upload_ranges_.size()));
 #endif

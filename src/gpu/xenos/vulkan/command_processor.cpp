@@ -28,6 +28,7 @@
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/build_info.h>
 #include <rex/assert.h>
+#include <rex/perf/frame_recorder.h>
 #include <rex/platform/perf.h>
 #include <rex/bit.h>
 #include <rex/logging/log_category.h>
@@ -2243,6 +2244,7 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
 void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                        u32 frontbuffer_height) {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE(kSwap);
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -3561,6 +3563,7 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
 bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE(kDraw);
 
   const xenos::RegisterFile& regs = *register_file_;
   (void)index_buffer_info;
@@ -3730,8 +3733,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       return draw_fail("begin_submission");
     }
 
-    if (!primitive_processor_->Process(primitive_processing_result)) {
-      return draw_fail("primitive_processing");
+    {
+      REX_FRAME_ZONE_DETAIL(kDrawPrimitive);
+      if (!primitive_processor_->Process(primitive_processing_result)) {
+        return draw_fail("primitive_processing");
+      }
     }
     if (!primitive_processing_result.host_draw_vertex_count) {
       return true;
@@ -3843,24 +3849,33 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask);
+  {
+    REX_FRAME_ZONE_DETAIL(kDrawTextures);
+    texture_cache_->RequestTextures(used_texture_mask);
+  }
 
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
   render_target_cache_->SetPixelShader(pixel_shader);
-  if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
-                                    normalized_color_mask, *vertex_shader)) {
-    return draw_fail("render_target_update");
+  {
+    REX_FRAME_ZONE_DETAIL(kDrawRenderTargets);
+    if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
+                                      normalized_color_mask, *vertex_shader)) {
+      return draw_fail("render_target_update");
+    }
   }
 
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
   void* pipeline_handle = nullptr;
-  if (!pipeline_cache_->ConfigurePipeline(vertex_shader_translation, pixel_shader_translation,
-                                          primitive_processing_result, normalized_depth_control,
-                                          normalized_color_mask,
-                                          render_target_cache_->GetLastUpdateRenderPassKey(),
-                                          pipeline, pipeline_layout_provider, &pipeline_handle)) {
-    return draw_fail("configure_pipeline");
+  {
+    REX_FRAME_ZONE_DETAIL(kDrawPipeline);
+    if (!pipeline_cache_->ConfigurePipeline(vertex_shader_translation, pixel_shader_translation,
+                                            primitive_processing_result, normalized_depth_control,
+                                            normalized_color_mask,
+                                            render_target_cache_->GetLastUpdateRenderPassKey(),
+                                            pipeline, pipeline_layout_provider, &pipeline_handle)) {
+      return draw_fail("configure_pipeline");
+    }
   }
   // Skipping the draw leaves objects missing for that frame and corrupts any texture rendered by
   // the pass, so wait for the real pipeline instead. Only the first use of a pipeline can stall, as
@@ -4015,10 +4030,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     memexport_extent_end =
         std::max(memexport_extent_end, memexport_range_base_bytes + memexport_range.size_bytes);
   }
-  if (!shared_memory_->RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
-    REXGPU_FAIL(false,
-                "Failed to request the vertex buffers and memexport streams of a draw in the "
-                "shared memory");
+  {
+    REX_FRAME_ZONE_DETAIL(kDrawSharedMemory);
+    if (!shared_memory_->RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
+      REXGPU_FAIL(false,
+                  "Failed to request the vertex buffers and memexport streams of a draw in the "
+                  "shared memory");
+    }
   }
   vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
   vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
@@ -4392,6 +4410,7 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
 
 bool VulkanCommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE(kCopy);
 
   if (!BeginSubmission(true)) {
     return false;
@@ -4977,6 +4996,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
 #endif
     {
       REX_PROFILE_SCOPE("gpu");
+      REX_FRAME_ZONE(kFenceWait);
       while (fences_awaited < fences_to_await) {
         const u32 chunk_size =
             static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -5109,6 +5129,7 @@ bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {
 
 bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE_DETAIL(kBeginSubmission);
 
   if (device_lost_) {
     return false;
@@ -5463,6 +5484,7 @@ void VulkanCommandProcessor::ProcessSubmitJob(SubmitJob& job) {
 void VulkanCommandProcessor::WaitForSubmitted(u64 submission) const {
   u64 submitted = submissions_submitted_.load(std::memory_order_acquire);
   while (submitted < submission) {
+    REX_FRAME_ZONE(kFenceWait);
     submissions_submitted_.wait(submitted, std::memory_order_acquire);
     submitted = submissions_submitted_.load(std::memory_order_acquire);
   }
@@ -5470,6 +5492,7 @@ void VulkanCommandProcessor::WaitForSubmitted(u64 submission) const {
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE(kEndSubmission);
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();

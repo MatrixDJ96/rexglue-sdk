@@ -18,6 +18,7 @@
 #include <rex/chrono.h>
 #include <rex/platform/perf.h>
 #include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/frame_events.h"
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
@@ -297,6 +298,7 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
       texture.mips_content_hash = 0;
       return false;
     }
+    CountFrameEvent(g_frame_events.texture_loads);
     REX_PERF_INC("textures_loaded");
     REX_PERF_ADD("texture_load_bytes", i64{load_base ? texture.GetGuestBaseSize() : 0u} +
                                            i64{load_mips ? texture.GetGuestMipsSize() : 0u});

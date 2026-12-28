@@ -20,6 +20,7 @@
 #include <rex/bit.h>
 #include <rex/math.h>
 #include <rex/assert.h>
+#include <rex/perf/frame_recorder.h>
 #include <rex/platform/perf.h>
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/physical_memory.h"
@@ -1913,6 +1914,7 @@ void D3D12CommandProcessor::OnGammaRampPWLValueWritten() {
 void D3D12CommandProcessor::IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width,
                                       u32 frontbuffer_height) {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE(kSwap);
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -2319,6 +2321,7 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
                                       [[maybe_unused]] IndexBuffer* index_buffer_info,
                                       [[maybe_unused]] bool major_mode_explicit) {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE(kDraw);
 
   const xenos::RegisterFile& regs = *register_file_;
 
@@ -2406,8 +2409,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
 
   PrimitiveProcessor::ProcessingResult primitive_processing_result;
-  if (!primitive_processor_->Process(primitive_processing_result)) {
-    return false;
+  {
+    REX_FRAME_ZONE_DETAIL(kDrawPrimitive);
+    if (!primitive_processor_->Process(primitive_processing_result)) {
+      return false;
+    }
   }
   if (!primitive_processing_result.host_draw_vertex_count) {
     return true;
@@ -2446,9 +2452,12 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
       }
     }
   }
-  if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
-                                    normalized_color_mask, *vertex_shader)) {
-    return false;
+  {
+    REX_FRAME_ZONE_DETAIL(kDrawRenderTargets);
+    if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
+                                      normalized_color_mask, *vertex_shader)) {
+      return false;
+    }
   }
 
   // Translation precedes the pipeline, which needs the used textures and render target formats.
@@ -2472,16 +2481,21 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   void* pipeline_handle;
   ID3D12RootSignature* root_signature;
-  if (!pipeline_cache_->ConfigurePipeline(
-          vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
-          normalized_depth_control, normalized_color_mask, bound_depth_and_color_render_target_bits,
-          bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature)) {
-    return false;
+  {
+    REX_FRAME_ZONE_DETAIL(kDrawPipeline);
+    if (!pipeline_cache_->ConfigurePipeline(
+            vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
+            normalized_depth_control, normalized_color_mask,
+            bound_depth_and_color_render_target_bits, bound_depth_and_color_render_target_formats,
+            &pipeline_handle, &root_signature)) {
+      return false;
+    }
   }
   if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
     // Skipping the draw leaves objects missing for that frame and corrupts any texture rendered by
     // the skipped pass, so wait for the pipeline instead. Only the first use of a pipeline can
     // stall, as without async compilation.
+    REX_FRAME_ZONE(kPipelineWait);
     if (!GetXenosSettings().async_pipeline_wait.Get() ||
         !pipeline_cache_->WaitForPipeline(
             pipeline_handle,
@@ -2497,7 +2511,10 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask);
+  {
+    REX_FRAME_ZONE_DETAIL(kDrawTextures);
+    texture_cache_->RequestTextures(used_texture_mask);
+  }
 
   // Bind the pipeline after everything that may bind other pipelines.
   if (current_guest_pipeline_ != pipeline_handle) {
@@ -2576,10 +2593,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     draw_request_ranges_.emplace_back(memexport_range.base_address_dwords << 2,
                                       memexport_range.size_bytes);
   }
-  if (!shared_memory_->RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
-    REXGPU_FAIL(false,
-                "Failed to request the vertex buffers and memexport streams of a draw in the "
-                "shared memory");
+  {
+    REX_FRAME_ZONE_DETAIL(kDrawSharedMemory);
+    if (!shared_memory_->RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
+      REXGPU_FAIL(false,
+                  "Failed to request the vertex buffers and memexport streams of a draw in the "
+                  "shared memory");
+    }
   }
   vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
   vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
@@ -2915,6 +2935,7 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
 
 bool D3D12CommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE(kCopy);
   if (!BeginSubmission(true)) {
     return false;
   }
@@ -3158,6 +3179,7 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
 void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   auto wait_for_fence_event = [this]() {
     REX_PROFILE_SCOPE("gpu");
+    REX_FRAME_ZONE(kFenceWait);
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     const u64 wait_start = rex::Clock::GetHostTickCount();
 #endif
@@ -3312,6 +3334,7 @@ void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HR
 
 bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE_DETAIL(kBeginSubmission);
 
   if (device_removed_) {
     return false;
@@ -3423,6 +3446,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
 
 bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
   REX_PROFILE_SCOPE("gpu");
+  REX_FRAME_ZONE(kEndSubmission);
   const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
 
   if (submission_open_ && !command_allocator_writable_first_) {

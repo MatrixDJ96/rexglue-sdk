@@ -17,6 +17,7 @@
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include <rex/ui/window.h>
+#include <rex/perf/frame_recorder.h>
 #include <rex/platform.h>
 #include <rex/platform/thread.h>
 #if REX_PLATFORM_WIN32
@@ -733,7 +734,11 @@ Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
     surface_paint_connection_state_ = SurfacePaintConnectionState::kConnectedOutdated;
     return PaintResult::kNotPresentedConnectionOutdated;
   }
-  PaintResult result = DriverPaintAndPresent(execute_ui_drawers);
+  PaintResult result;
+  {
+    REX_FRAME_ZONE(kPresent);
+    result = DriverPaintAndPresent(execute_ui_drawers);
+  }
   switch (result) {
     case PaintResult::kPresented:
       surface_paint_connection_was_optimal_at_successful_paint_ = true;

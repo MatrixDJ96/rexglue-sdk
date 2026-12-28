@@ -27,6 +27,7 @@ target_sources(
           module_group.cpp
           path.cpp
           path_settings.cpp
+          perf/frame_recorder.cpp
           process_control.cpp
           driver_context.cpp
           driver_select.cpp
@@ -59,6 +60,7 @@ rex_target_headers(
   DIRS
   logging
   memory
+  perf
   platform
   string
   GENERATED

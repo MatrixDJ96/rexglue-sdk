@@ -32,6 +32,7 @@
 
 #include <rex/assert.h>
 #include <rex/chrono.h>
+#include <rex/perf/frame_recorder.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
@@ -40,6 +41,7 @@
 #include <rex/platform/sync.h>
 #include <rex/memory.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/frame_events.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline_storage.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
@@ -987,6 +989,7 @@ void VulkanPipelineCache::WaitForPipeline(void* handle, std::chrono::millisecond
   // been attempted.
   while (pipeline->is_placeholder.load(std::memory_order_acquire) &&
          std::chrono::steady_clock::now() < deadline) {
+    REX_FRAME_ZONE(kPipelineWait);
     if (creation_queue_.empty()) {
       // The pipeline is being created by a background thread - wait for it to finish.
       creation_finished_cond_.wait_until(lock, deadline);
@@ -1027,6 +1030,7 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& transla
   REX_PROFILE_SCOPE("gpu");
   VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
 
+  CountFrameEvent(g_frame_events.shader_translations);
   if (!translator.TranslateAnalyzedShader(translation)) {
     REXGPU_FAIL(false, "Shader {:016X} translation failed, marking as ignored",
                 shader.GetUcodeDataHash());
@@ -3091,6 +3095,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
   VkPipeline pipeline;
+  CountFrameEvent(g_frame_events.pipelines_created);
   VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
                                                          &pipeline_create_info, nullptr, &pipeline);
   if (create_result != VK_SUCCESS) {

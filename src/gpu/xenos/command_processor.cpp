@@ -22,12 +22,14 @@
 #include <format>
 
 #include <rex/bit.h>
+#include <rex/perf/frame_recorder.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include <rex/chrono.h>
 #include "gpu/xenos/command_processor.h"
 #include "gpu/xenos/fable2/fable2_skinning.h"
 #include "gpu/xenos/fable2/fable2_terrain_tess.h"
+#include "gpu/xenos/frame_events.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/readback_addresses.h"
@@ -373,6 +375,7 @@ void CommandProcessor::WorkerThreadMain() {
     u32 write_ptr_index = write_ptr_index_.load();
     if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
       REX_PROFILE_SCOPE_TEXT("gpu", "rex::gpu::CommandProcessor::Stall");
+      REX_FRAME_ZONE(kIdle);
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
       const u64 idle_start = rex::Clock::GetHostTickCount();
 #endif
@@ -1051,6 +1054,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
 
   // With frame_limit_at_vdswap the game thread is paced in VdSwap instead.
   if (!GetXenosSettings().frame_limit_at_vdswap.Get()) {
+    REX_FRAME_ZONE(kLimiter);
     graphics_system_->PaceGuestSwap(frame_limiter_);
   }
 
@@ -1078,6 +1082,30 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   reader->AdvanceRead((count - 4) * sizeof(u32));
 
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+
+  // One frame recorder row per guest swap, ending once the swap is issued, with the host work done
+  // since the previous swap. The totals are taken every swap, even with the recorder off, so the
+  // first row after it is turned on doesn't hold everything since the last one. The level follows
+  // the setting here, so it can change while the game runs.
+  {
+    const u64 events_now[4] = {g_frame_events.texture_loads.load(std::memory_order_relaxed),
+                               g_frame_events.upload_bytes.load(std::memory_order_relaxed),
+                               g_frame_events.shader_translations.load(std::memory_order_relaxed),
+                               g_frame_events.pipelines_created.load(std::memory_order_relaxed)};
+    auto since_last = [&](int i, u64 divisor = 1) {
+      const u64 amount = (events_now[i] - recorder_events_last_[i]) / divisor;
+      return amount > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<u32>(amount);
+    };
+    const rex::perf::FrameEventCounts events{since_last(0), since_last(1, 1024), since_last(2),
+                                             since_last(3)};
+    // Bytes short of a whole KB carry over to the next frame, so many small uploads still add up.
+    const u64 upload_remainder = (events_now[1] - recorder_events_last_[1]) % 1024;
+    std::memcpy(recorder_events_last_, events_now, sizeof(events_now));
+    recorder_events_last_[1] -= upload_remainder;
+    rex_frame_recorder_end_frame_events(&events);
+  }
+  rex_frame_recorder_set_level(static_cast<u32>(GetXenosSettings().frame_recorder.Get()));
+
   if (graphics_system_) {
     graphics_system_->NotifySwap();
   }
@@ -1175,7 +1203,10 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
                                : primary_packet_start_);
       }
       PrepareForWait(is_memory, poll_reg_addr, attempts);
-      back_off();
+      {
+        REX_FRAME_ZONE(kRegWait);
+        back_off();
+      }
       if (wait >= 0x100) {
         rex::platform::SyncMemory();
       }

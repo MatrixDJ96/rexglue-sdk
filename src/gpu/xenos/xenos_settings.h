@@ -156,6 +156,10 @@ class XenosSettings : public SettingOwner {
               "vblank counter ticks every 1 ms when the guest frame rate is unlocked). On "
               "Windows the last 250 are a busy wait, so 250 or less never lets the CPU rest",
               Range{1, 1000});
+  REX_SETTING(i32, frame_recorder, 0,
+              "Per-frame time breakdown kept in memory (rex/perf/frame_recorder.h): 0 = off, 1 = "
+              "frame sections, 2 = also the sections inside each draw, which costs more",
+              Range{0, 2});
   REX_SETTING(bool, gpu_sync_at_frame_start, false,
               "At the start of each frame, wait until the GPU has finished all earlier work, so "
               "the GPU is never more than one frame behind");

@@ -37,6 +37,7 @@
 #include "gpu/xenos/d3d12/pipeline_cache.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/format/dxbc.h"
+#include "gpu/xenos/frame_events.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/xenos/register.h>
@@ -1036,6 +1037,7 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
   D3D12Shader& shader = static_cast<D3D12Shader&>(translation.GetShader());
 
   translator.SetOptions(GetDXBCOptions());
+  CountFrameEvent(g_frame_events.shader_translations);
   if (!translator.TranslateAnalyzedShader(translation)) {
     REXGPU_FAIL(false, "Shader {:016X} translation failed and the shader is marked as ignored",
                 shader.GetUcodeDataHash());
@@ -2757,6 +2759,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
 
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   ID3D12PipelineState* state;
+  // Counted on the thread that creates it, so with asynchronous creation the count lands in the
+  // frame the pipeline was being waited for or made in.
+  CountFrameEvent(g_frame_events.pipelines_created);
   if (FAILED(device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)))) {
     if (runtime_description.pixel_shader != nullptr) {
       REXGPU_ERROR("Failed to create graphics pipeline with VS {:016X}, PS {:016X}",

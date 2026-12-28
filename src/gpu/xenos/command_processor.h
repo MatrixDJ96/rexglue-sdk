@@ -448,6 +448,11 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   u32 counter_ = 0;
   FrameLimiter frame_limiter_;
+  /**
+   * g_frame_events totals (texture loads, bytes uploaded, shader translations, pipelines created)
+   * at the previous swap, for the frame recorder's rows.
+   */
+  u64 recorder_events_last_[4] = {};
 
   u32 primary_buffer_ptr_ = 0;
   u32 primary_buffer_size_ = 0;
