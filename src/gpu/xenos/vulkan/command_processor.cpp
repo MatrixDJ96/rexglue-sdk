@@ -40,6 +40,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/physical_memory.h"
+#include "gpu/xenos/register_copy.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
@@ -2012,6 +2013,9 @@ void VulkanCommandProcessor::ShutdownContext() {
 }
 
 void VulkanCommandProcessor::WriteRegister(u32 index, u32 value) {
+  // The register file holds no value for an index past its end.
+  const bool changed =
+      index >= xenos::RegisterFile::kRegisterCount || register_file_->values[index] != value;
   CommandProcessor::WriteRegister(index, value);
 
   if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
@@ -2040,12 +2044,15 @@ void VulkanCommandProcessor::WriteRegister(u32 index, u32 value) {
         ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferBoolLoop);
   } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
              index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFetch);
-    if (texture_cache_) {
-      texture_cache_->TextureFetchConstantWritten(
-          (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 6);
+    if (changed) {
+      current_constant_buffers_up_to_date_ &=
+          ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFetch);
+      if (texture_cache_) {
+        texture_cache_->TextureFetchConstantWritten(
+            (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 6);
+      }
     }
+    // Also for the same constant, as the contents of the buffer may have changed.
     InvalidateVertexBufferResidency(
         (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 2);
   }
@@ -2122,16 +2129,23 @@ void VulkanCommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u
 
   if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
       end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
-    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFetch);
     u32 first_fetch_dword =
         start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
     u32 last_fetch_dword =
         end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
-    if (texture_cache_) {
-      texture_cache_->TextureFetchConstantsWritten(first_fetch_dword / 6, last_fetch_dword / 6);
+    // Games commonly re-upload whole fetch constant blocks every draw with mostly identical
+    // contents. Only invalidate what actually changed, so the texture bindings and the fetch
+    // constant buffer aren't recomputed for identical writes.
+    if (const auto changed =
+            CopyChangedRegisters(register_file_->values + start_index, base, num_registers)) {
+      current_constant_buffers_up_to_date_ &=
+          ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFetch);
+      if (texture_cache_) {
+        texture_cache_->TextureFetchConstantsWritten((first_fetch_dword + changed->first) / 6,
+                                                     (first_fetch_dword + changed->second) / 6);
+      }
     }
+    // Also for the same constant, as the contents of the buffer may have changed.
     InvalidateVertexBufferResidencyRange(first_fetch_dword / 2, last_fetch_dword / 2);
     return;
   }
