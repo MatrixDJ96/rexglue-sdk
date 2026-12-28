@@ -14,6 +14,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/utility.h>
 
+#include "apu/gap_ramp.h"
 #include "apu/mix.h"
 
 namespace rex::apu {
@@ -26,6 +27,7 @@ constexpr auto kPeriod = std::chrono::nanoseconds(1'000'000'000LL * rex::apu::kA
                                                   rex::apu::kAudioSampleRate);
 constexpr u32 kReopenPeriods = 188;
 constexpr auto kDeviceWatch = std::chrono::milliseconds(20);
+static_assert(GapRamp::kMaxChannels >= rex::apu::kAudioFrameChannels);
 
 struct QueuedFrame {
   std::array<f32, rex::apu::kAudioFrameSamples> samples;
@@ -71,6 +73,8 @@ struct AudioSystem::State {
   u32 out_channels = 0;
   /** The last period mixed no frame at all. */
   bool silent = false;
+  /** Device callback only, started again for each device. */
+  GapRamp ramp;
   MoveOnlyFunction<void(u32)> mix_period;
 
   std::array<MixSlot, kMaxStreams> mix_slots;
@@ -264,6 +268,9 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
   };
 
   auto make_fill = [this] {
+    state_->ramp = GapRamp();
+    // What the clock mixed last has not gone through the ramp.
+    state_->out_pos = state_->out_samples;
     return rex::apu::AudioFill([this](std::span<f32> samples, u32 channels) {
       State& s = *state_;
       std::lock_guard lock(s.mix_mutex);
@@ -271,6 +278,15 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       while (done < samples.size()) {
         if (s.out_pos >= s.out_samples || s.out_channels != channels) {
           s.mix_period(channels);
+          // Not told of a mute: the mix has already ramped its gain down.
+          if (s.silent) {
+            // Only what is played of the period, so that the fade goes on in the next request.
+            const size_t frames = std::min<size_t>((samples.size() - done) / channels,
+                                                   rex::apu::kAudioChannelSamples);
+            s.ramp.Missing(s.out.data(), static_cast<u32>(frames), channels, false);
+          } else {
+            s.ramp.Output(s.out.data(), rex::apu::kAudioChannelSamples, channels, false);
+          }
         }
         const size_t count = std::min<size_t>(samples.size() - done, s.out_samples - s.out_pos);
         std::copy_n(s.out.data() + s.out_pos, count, samples.data() + done);

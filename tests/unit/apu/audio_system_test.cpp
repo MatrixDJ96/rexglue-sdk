@@ -32,6 +32,7 @@
 #include <rex/driver_registration.h>
 #include <rex/driver_module.h>
 
+#include "apu/gap_ramp.h"
 #include "apu/mix.h"
 #include "pull_device.h"
 #include "temp_folder.h"
@@ -50,6 +51,9 @@ struct FakeDevice {
   std::atomic<rex::u32> opens{0};
   std::atomic<rex::u32> closes{0};
   std::atomic<rex::u32> wanted{0};
+  std::atomic<rex::u32> played{0};
+  /** The frames played before the device opened last. */
+  std::atomic<rex::u32> played_at_open{0};
   rex::test::PullDevice pull;
   std::mutex mutex;
   std::vector<Block> blocks;
@@ -60,6 +64,8 @@ struct FakeDevice {
     opens = 0;
     closes = 0;
     wanted = 0;
+    played = 0;
+    played_at_open = 0;
     pull.Close();
     pull.SetPaused(false);
     pull.SetRequest(kPeriodFrames);
@@ -88,6 +94,7 @@ class FakeDriver final : public rex::apu::IAudioDriver {
   rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill fill) override {
     ++g_device.opens;
     g_device.wanted = wanted;
+    g_device.played_at_open = g_device.played.load();
     if (g_device.lost) {
       return rex::Err<rex::u32>(rex::ErrorCategory::kPlatform, "no device");
     }
@@ -343,10 +350,11 @@ REX_TEST_CASE("a stereo device gets a folded mix", "[apu]") {
     const auto blocks = g_device.Take();
     bool found = false;
     for (size_t i = blocks.size() / 2; i < blocks.size(); ++i) {
-      if (Peak(blocks[i], 2, 0) < 0.2f) {
+      const rex::f32 expected = 0.2f * 2.41421356f * 0.58578644f;
+      // Skips the fade of an underrun too, which starts just under the level.
+      if (Peak(blocks[i], 2, 0) < expected * 0.99f) {
         continue;
       }
-      const rex::f32 expected = 0.2f * 2.41421356f * 0.58578644f;
       CHECK(Near(At(blocks[i], 2, 0, 100), expected, 1e-3f));
       CHECK(Near(At(blocks[i], 2, 1, 100), expected, 1e-3f));
       found = true;
@@ -371,10 +379,11 @@ REX_TEST_CASE("force_stereo folds the mix for a device that takes six channels",
     bool found = false;
     for (size_t i = blocks.size() / 2; i < blocks.size(); ++i) {
       REQUIRE(blocks[i].size() == static_cast<size_t>(2) * kPeriodFrames);
-      if (Peak(blocks[i], 2, 0) < 0.2f) {
+      const rex::f32 expected = 0.2f * 2.41421356f * 0.58578644f;
+      // Skips the fade of an underrun too, which starts just under the level.
+      if (Peak(blocks[i], 2, 0) < expected * 0.99f) {
         continue;
       }
-      const rex::f32 expected = 0.2f * 2.41421356f * 0.58578644f;
       CHECK(Near(At(blocks[i], 2, 0, 100), expected, 1e-3f));
       CHECK(Near(At(blocks[i], 2, 1, 100), expected, 1e-3f));
       found = true;
@@ -696,7 +705,13 @@ REX_TEST_CASE("the device gets exactly the samples it asks for", "[apu]") {
         CHECK(Near(first[i * kPeriodFrames + n], 0.1f * static_cast<rex::f32>(i + 1), 1e-5f));
       }
     }
-    CHECK(first[static_cast<size_t>(6) * kPeriodFrames] == 0.0f);
+    // Then the last level fades to silence over the gap ramp.
+    const size_t gap = static_cast<size_t>(6) * kPeriodFrames;
+    for (rex::u32 n = 0; n < rex::apu::GapRamp::kFadeSamples; ++n) {
+      CHECK(first[gap + n] < first[gap + n - 1]);
+    }
+    CHECK(first[gap + rex::apu::GapRamp::kFadeSamples - 1] == 0.0f);
+    CHECK(first[gap + rex::apu::GapRamp::kFadeSamples] == 0.0f);
     audio.CloseStream(*stream);
   });
 }
@@ -714,6 +729,71 @@ REX_TEST_CASE("a frame after an underrun plays from the next request", "[apu]") 
     g_device.pull.SetPaused(false);
     REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 1; }));
     CHECK(Near(At(g_device.Take().front(), 6, 0, 0), 0.1f, 1e-5f));
+    audio.CloseStream(*stream);
+  });
+}
+
+REX_TEST_CASE("an underrun fades out and the next frame fades in", "[apu]") {
+  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+    auto stream = audio.OpenStream([] {});
+    REQUIRE(stream);
+    g_device.pull.SetPaused(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    (void)g_device.Take();
+    // Shorter than the fade, which then goes on over several requests.
+    g_device.pull.SetRequest(32);
+    REQUIRE(audio.Submit(*stream, Constant(0.5f)));
+    g_device.pull.SetPaused(false);
+    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 12; }));
+    REQUIRE(audio.Submit(*stream, Constant(0.5f)));
+    std::vector<rex::f32> played;
+    const auto fade_in_end = [&] {
+      const auto silence = std::ranges::find(played, 0.0f);
+      return std::find(silence, played.end(), 0.5f);
+    };
+    REQUIRE(WaitFor([&] {
+      for (const Block& block : g_device.Take()) {
+        for (rex::u32 n = 0; n < 32; ++n) {
+          played.push_back(At(block, 6, 0, n));
+        }
+      }
+      return fade_in_end() != played.end();
+    }));
+    CHECK(played.front() == 0.5f);
+    const rex::f32 step = 0.5f / static_cast<rex::f32>(rex::apu::GapRamp::kFadeSamples);
+    for (auto sample = played.begin() + 1; sample != fade_in_end(); ++sample) {
+      CHECK(Near(*sample, *(sample - 1), step * 1.01f));
+    }
+    audio.CloseStream(*stream);
+  });
+}
+
+REX_TEST_CASE("a device that opens again starts with the next frame", "[apu]") {
+  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+    auto stream = audio.OpenStream([] { ++g_device.played; });
+    REQUIRE(stream);
+    // Stereo, as the clock mixes while no device is open.
+    g_device.stereo_only = true;
+    g_device.lost = true;
+    REQUIRE(WaitFor([&] { return audio.GetOutputChannels() == 2; }));
+    (void)g_device.Take();
+    g_device.lost = false;
+    const auto level = [](rex::u32 frame) {
+      return 0.001f * static_cast<rex::f32>(1 + frame % 500);
+    };
+    rex::u32 submitted = 0;
+    REQUIRE(WaitFor([&] {
+      while (audio.GetStats().queued_frames < 6 &&
+             audio.Submit(*stream, Constant(level(submitted)))) {
+        ++submitted;
+      }
+      return g_device.GetBlockCount() >= 1;
+    }));
+    const rex::u32 played = g_device.played_at_open;
+    REQUIRE(played > 0);
+    // Not the frame that the clock has already played.
+    const rex::f32 last = level(played - 1) * 2.41421356f * 0.58578644f;
+    CHECK_FALSE(Near(At(g_device.Take().front(), 2, 0, 0), last, 1e-4f));
     audio.CloseStream(*stream);
   });
 }

@@ -35,6 +35,7 @@ At most eight streams can be open at the same time.
 The host audio device requests samples at its own pace. For each request the audio system mixes one period, which has the length of one frame.
 
 - It takes the next frame from each open stream and adds them together. A stream with nothing queued adds silence and counts as an underrun.
+- When no stream has a frame, the output fades from its last sample to silence over 1 ms, and the next frame fades in over 1 ms.
 - It applies `apu.gain`, and mutes the output when `apu.mute` is on, or when `apu.mute_unfocused` is on and the window has no focus.
 - It mixes down to the channels of the device, six for a surround device and two for stereo. With `apu.force_stereo` on, the device opens with two channels and the mix always folds to stereo. With `apu.sdl.force_surround` on, the mix keeps its six channels on a stereo device and SDL folds them.
 - On a surround device it scales the center, surround and LFE channels by `apu.center`, `apu.surround` and `apu.lfe`. The fold to stereo does not read the three settings.
