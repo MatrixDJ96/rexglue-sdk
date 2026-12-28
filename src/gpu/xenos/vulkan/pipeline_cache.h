@@ -372,6 +372,12 @@ class VulkanPipelineCache {
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
 
+  /**
+   * The driver's in-memory cache (pipeline_driver_cache), or null. Vulkan synchronizes the creation
+   * threads' use of it, but they must not be running when it is created or destroyed.
+   */
+  VkPipelineCache driver_pipeline_cache_ = VK_NULL_HANDLE;
+
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;
 

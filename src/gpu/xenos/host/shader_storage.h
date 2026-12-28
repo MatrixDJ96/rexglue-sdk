@@ -51,7 +51,7 @@ struct ShaderStorage {
   bool write_thread_shutdown = false;
   std::unique_ptr<rex::platform::Thread> write_thread;
 
-  /** Stops the writer thread, discards the queues and closes both streams. */
+  /** Stops the writer thread, discards what it left in the queues and closes both streams. */
   void Shutdown() {
     if (write_thread) {
       {

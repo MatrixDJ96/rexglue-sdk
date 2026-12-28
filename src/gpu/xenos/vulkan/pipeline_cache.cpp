@@ -141,6 +141,20 @@ bool VulkanPipelineCache::Initialize() {
     }
   }
 
+  if (command_processor_.GetVulkanSettings().pipeline_driver_cache.Get()) {
+    VkPipelineCacheCreateInfo pipeline_cache_create_info = {};
+    pipeline_cache_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    const VkResult pipeline_cache_result = vulkan_device->GetFunctions().vkCreatePipelineCache(
+        vulkan_device->GetDevice(), &pipeline_cache_create_info, nullptr, &driver_pipeline_cache_);
+    if (pipeline_cache_result != VK_SUCCESS) {
+      REXGPU_WARN(
+          "VulkanPipelineCache: Failed to create the driver pipeline cache (result={}), creating "
+          "pipelines without it",
+          static_cast<i32>(pipeline_cache_result));
+      driver_pipeline_cache_ = VK_NULL_HANDLE;
+    }
+  }
+
   u32 logical_processor_count = rex::platform::GetLogicalProcessorCount();
   if (!logical_processor_count) {
     logical_processor_count = 6;
@@ -594,6 +608,8 @@ void VulkanPipelineCache::Shutdown() {
     }
   }
   pipelines_.clear();
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineCache, device,
+                                             driver_pipeline_cache_);
 
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
                                              depth_only_fragment_shader_);
@@ -3096,7 +3112,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   const VkDevice device = vulkan_device->GetDevice();
   VkPipeline pipeline;
   CountFrameEvent(g_frame_events.pipelines_created);
-  VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
+  VkResult create_result = dfn.vkCreateGraphicsPipelines(device, driver_pipeline_cache_, 1,
                                                          &pipeline_create_info, nullptr, &pipeline);
   if (create_result != VK_SUCCESS) {
     u64 ps_hash = creation_arguments.pixel_shader
@@ -3178,12 +3194,18 @@ void VulkanPipelineCache::StorageWriteThread() {
     if (flush_shaders) {
       flush_shaders = false;
       REX_ASSERT(storage_.shader_file.is_open());
-      storage_.shader_file.flush();
+      if (!storage_.shader_file.flush()) {
+        REXGPU_ERROR("VulkanPipelineCache: Failed to write the shader storage file");
+        storage_.shader_file.clear();
+      }
     }
     if (flush_pipelines) {
       flush_pipelines = false;
       REX_ASSERT(storage_.pipeline_file.is_open());
-      storage_.pipeline_file.flush();
+      if (!storage_.pipeline_file.flush()) {
+        REXGPU_ERROR("VulkanPipelineCache: Failed to write the pipeline storage file");
+        storage_.pipeline_file.clear();
+      }
     }
 
     const Shader* shader = nullptr;
@@ -3191,9 +3213,6 @@ void VulkanPipelineCache::StorageWriteThread() {
     bool write_pipeline = false;
     {
       std::unique_lock<std::mutex> lock(storage_.write_request_lock);
-      if (storage_.write_thread_shutdown) {
-        return;
-      }
       if (!storage_.write_shader_queue.empty()) {
         shader = storage_.write_shader_queue.front();
         storage_.write_shader_queue.pop_front();
@@ -3210,6 +3229,10 @@ void VulkanPipelineCache::StorageWriteThread() {
         flush_pipelines = true;
       }
       if (!shader && !write_pipeline && !flush_shaders && !flush_pipelines) {
+        // Only once the queues are written, or the next session compiles what they held again.
+        if (storage_.write_thread_shutdown) {
+          return;
+        }
         storage_.write_request_cond.wait(lock);
         continue;
       }
