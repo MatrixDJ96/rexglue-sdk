@@ -43,6 +43,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/color_grade_glsl.h"
+#include "gpu/xenos/vulkan/descriptor_set_bind_merge.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/register_copy.h"
 #include "gpu/xenos/xenos_counters.h"
@@ -946,7 +947,8 @@ bool VulkanCommandProcessor::SetupContext() {
   descriptor_pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
   descriptor_pool_create_info.pNext = nullptr;
   descriptor_pool_create_info.flags = 0;
-  descriptor_pool_create_info.maxSets = 1;
+  // The shared memory and EDRAM set, and the empty set (a set slot, but no descriptors).
+  descriptor_pool_create_info.maxSets = 2;
   descriptor_pool_create_info.poolSizeCount = 1;
   descriptor_pool_create_info.pPoolSizes = descriptor_pool_sizes;
   if (dfn.vkCreateDescriptorPool(device, &descriptor_pool_create_info, nullptr,
@@ -966,6 +968,17 @@ bool VulkanCommandProcessor::SetupContext() {
     REXGPU_FAIL(false,
                 "Failed to allocate the Vulkan descriptor set for shared memory and "
                 "EDRAM");
+  }
+  {
+    VkDescriptorSetAllocateInfo empty_set_allocate_info = descriptor_set_allocate_info;
+    empty_set_allocate_info.pSetLayouts = &descriptor_set_layout_empty_;
+    if (dfn.vkAllocateDescriptorSets(device, &empty_set_allocate_info, &empty_descriptor_set_) !=
+        VK_SUCCESS) {
+      // Only gpu.vulkan.merge_descriptor_set_binds uses it, and only for draws without vertex
+      // shader textures.
+      REXGPU_WARN("Failed to allocate the empty Vulkan descriptor set");
+      empty_descriptor_set_ = VK_NULL_HANDLE;
+    }
   }
   VkDescriptorBufferInfo
       shared_memory_descriptor_buffers_info[SharedMemory::kBufferSize / (128 << 20)];
@@ -1961,8 +1974,10 @@ void VulkanCommandProcessor::ShutdownContext() {
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, gamma_ramp_buffer_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, gamma_ramp_buffer_memory_);
 
+  // Frees the sets allocated from it.
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyDescriptorPool, device,
                                              shared_memory_and_edram_descriptor_pool_);
+  empty_descriptor_set_ = VK_NULL_HANDLE;
 
   texture_cache_.reset();
 
@@ -6553,6 +6568,81 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   }
 }
 
+namespace {
+
+bool SameImageInfo(const VkDescriptorImageInfo& a, const VkDescriptorImageInfo& b) {
+  return a.sampler == b.sampler && a.imageView == b.imageView && a.imageLayout == b.imageLayout;
+}
+
+// Field-wise (the struct has padding) hash of a texture descriptor set's
+// contents.
+u64 HashImageInfos(VkDescriptorSetLayout layout, const VkDescriptorImageInfo* infos, size_t count) {
+  // A short multiply-xor step per descriptor (the handles are already well
+  // spread, and a collision only costs a compare).
+  u64 h = static_cast<u64>(count) * UINT64_C(0x9E3779B97F4A7C15) ^ reinterpret_cast<u64>(layout);
+  for (size_t i = 0; i < count; ++i) {
+    const u64 v = (reinterpret_cast<u64>(infos[i].sampler) ^
+                   (reinterpret_cast<u64>(infos[i].imageView) << 1) ^
+                   (static_cast<u64>(infos[i].imageLayout) << 56)) *
+                  UINT64_C(0xC2B2AE3D27D4EB4F);
+    h = (h ^ v) * UINT64_C(0x165667B19E3779F9) + i;
+  }
+  return h ^ (h >> 29);
+}
+
+}  // namespace
+
+u32 VulkanCommandProcessor::FindTextureDescriptorSetCacheEntry(u32 stage, u64 hash) const {
+  const TextureDescriptorSetCache& cache = texture_descriptor_set_cache_[stage];
+  if (cache.entries.empty()) {
+    return UINT32_MAX;
+  }
+  const u32 mask = static_cast<u32>(cache.entries.size()) - 1;
+  for (u32 i = static_cast<u32>(hash ^ (hash >> 32)) & mask;; i = (i + 1) & mask) {
+    const TextureDescriptorSetCacheEntry& entry = cache.entries[i];
+    if (entry.generation != texture_descriptor_set_cache_generation_) {
+      return UINT32_MAX;
+    }
+    if (entry.hash == hash) {
+      return i;
+    }
+  }
+}
+
+u32 VulkanCommandProcessor::InsertTextureDescriptorSetCacheEntry(u32 stage, u64 hash) {
+  TextureDescriptorSetCache& cache = texture_descriptor_set_cache_[stage];
+  const u64 generation = texture_descriptor_set_cache_generation_;
+  // At most half full, so probing always ends at an empty slot.
+  if (cache.entries.empty() || (cache.count + 1) * 2 > cache.entries.size()) {
+    std::vector<TextureDescriptorSetCacheEntry> old_entries(
+        std::max(size_t{1024}, cache.entries.size() * 2), TextureDescriptorSetCacheEntry{});
+    old_entries.swap(cache.entries);
+    const u32 mask = static_cast<u32>(cache.entries.size()) - 1;
+    for (const TextureDescriptorSetCacheEntry& entry : old_entries) {
+      if (entry.generation != generation) {
+        continue;
+      }
+      u32 i = static_cast<u32>(entry.hash ^ (entry.hash >> 32)) & mask;
+      while (cache.entries[i].generation == generation) {
+        i = (i + 1) & mask;
+      }
+      cache.entries[i] = entry;
+    }
+  }
+  const u32 mask = static_cast<u32>(cache.entries.size()) - 1;
+  u32 i = static_cast<u32>(hash ^ (hash >> 32)) & mask;
+  while (cache.entries[i].generation == generation && cache.entries[i].hash != hash) {
+    i = (i + 1) & mask;
+  }
+  TextureDescriptorSetCacheEntry& entry = cache.entries[i];
+  if (entry.generation != generation) {
+    ++cache.count;
+    entry.generation = generation;
+    entry.hash = hash;
+  }
+  return i;
+}
+
 bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                                             const VulkanShader* pixel_shader) {
   REX_PROFILE_SCOPE("gpu");
@@ -6808,19 +6898,75 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
     descriptor_image_info.sampler = sampler_pair.second;
   }
 
-  if (has_vertex_textures &&
-      !kept_texture_descriptors_[0].Matches(
-          texture_count_vertex, sampler_count_vertex,
-          descriptor_write_image_info_.data() + vertex_texture_image_info_offset)) {
-    current_graphics_descriptor_set_values_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex);
+  // Keep the texture descriptor sets of the previous draw, or take ones written earlier in this
+  // submission, if this draw would write identical contents into new ones.
+  const u64 submission_current = GetCurrentSubmission();
+  const VkDescriptorSetLayout texture_set_layouts[2] = {
+      current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesVertexRef(),
+      current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesPixelRef()};
+  const u32 texture_set_texture_counts[2] = {texture_count_vertex, texture_count_pixel};
+  const u32 texture_set_sampler_counts[2] = {sampler_count_vertex, sampler_count_pixel};
+  const VkDescriptorImageInfo* const texture_set_image_infos[2] = {
+      descriptor_write_image_info_.data() + vertex_texture_image_info_offset,
+      descriptor_write_image_info_.data() + pixel_texture_image_info_offset};
+  const u32 texture_set_indices[2] = {SPIRVShaderTranslator::kDescriptorSetTexturesVertex,
+                                      SPIRVShaderTranslator::kDescriptorSetTexturesPixel};
+  if (texture_descriptor_set_cache_submission_ != submission_current) {
+    texture_descriptor_set_cache_submission_ = submission_current;
+    // Empties both tables.
+    ++texture_descriptor_set_cache_generation_;
+    for (TextureDescriptorSetCache& cache : texture_descriptor_set_cache_) {
+      cache.image_infos.clear();
+      cache.count = 0;
+    }
   }
-  if (has_pixel_textures &&
-      !kept_texture_descriptors_[1].Matches(
-          texture_count_pixel, sampler_count_pixel,
-          descriptor_write_image_info_.data() + pixel_texture_image_info_offset)) {
-    current_graphics_descriptor_set_values_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel);
+  auto entry_matches = [&](u32 stage, const TextureDescriptorSetCacheEntry& entry, u32 count) {
+    if (entry.layout != texture_set_layouts[stage] || entry.image_info_count != count) {
+      return false;
+    }
+    const VkDescriptorImageInfo* infos = texture_set_image_infos[stage];
+    const VkDescriptorImageInfo* entry_infos =
+        texture_descriptor_set_cache_[stage].image_infos.data() + entry.image_info_offset;
+    for (u32 j = 0; j < count; ++j) {
+      if (!SameImageInfo(entry_infos[j], infos[j])) {
+        return false;
+      }
+    }
+    return true;
+  };
+  u64 texture_set_hashes[2] = {};
+  const bool reuse_texture_sets = GetVulkanSettings().reuse_texture_descriptor_sets.Get();
+  for (u32 i = 0; i < 2; ++i) {
+    const u32 set_bit = UINT32_C(1) << texture_set_indices[i];
+    const u32 count = texture_set_texture_counts[i] + texture_set_sampler_counts[i];
+    if (!count) {
+      continue;
+    }
+    if ((current_graphics_descriptor_set_values_up_to_date_ & set_bit) &&
+        kept_texture_descriptors_[i].Matches(texture_set_texture_counts[i],
+                                             texture_set_sampler_counts[i],
+                                             texture_set_image_infos[i])) {
+      // Same as the previous draw.
+      continue;
+    }
+    current_graphics_descriptor_set_values_up_to_date_ &= ~set_bit;
+    if (!reuse_texture_sets) {
+      continue;
+    }
+    // Maybe written earlier in this submission.
+    texture_set_hashes[i] =
+        HashImageInfos(texture_set_layouts[i], texture_set_image_infos[i], count);
+    const u32 cached = FindTextureDescriptorSetCacheEntry(i, texture_set_hashes[i]);
+    if (cached == UINT32_MAX ||
+        !entry_matches(i, texture_descriptor_set_cache_[i].entries[cached], count)) {
+      continue;
+    }
+    current_graphics_descriptor_sets_[texture_set_indices[i]] =
+        texture_descriptor_set_cache_[i].entries[cached].set;
+    current_graphics_descriptor_set_values_up_to_date_ |= set_bit;
+    current_graphics_descriptor_sets_bound_up_to_date_ &= ~set_bit;
+    kept_texture_descriptors_[i].Keep(texture_set_texture_counts[i], texture_set_sampler_counts[i],
+                                      texture_set_image_infos[i]);
   }
 
   current_graphics_descriptor_sets_bound_up_to_date_ &=
@@ -6916,15 +7062,25 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
   }
   // Mark valid only when all descriptor sets are allocated and written.
   current_graphics_descriptor_set_values_up_to_date_ |= write_descriptor_set_bits;
-  if (write_vertex_textures) {
-    kept_texture_descriptors_[0].Keep(
-        texture_count_vertex, sampler_count_vertex,
-        descriptor_write_image_info_.data() + vertex_texture_image_info_offset);
-  }
-  if (write_pixel_textures) {
-    kept_texture_descriptors_[1].Keep(
-        texture_count_pixel, sampler_count_pixel,
-        descriptor_write_image_info_.data() + pixel_texture_image_info_offset);
+  for (u32 i = 0; i < 2; ++i) {
+    if (!(write_descriptor_set_bits & (UINT32_C(1) << texture_set_indices[i]))) {
+      continue;
+    }
+    kept_texture_descriptors_[i].Keep(texture_set_texture_counts[i], texture_set_sampler_counts[i],
+                                      texture_set_image_infos[i]);
+    if (!reuse_texture_sets) {
+      continue;
+    }
+    // Hash collisions just replace the older entry.
+    const u32 index = InsertTextureDescriptorSetCacheEntry(i, texture_set_hashes[i]);
+    TextureDescriptorSetCache& cache = texture_descriptor_set_cache_[i];
+    TextureDescriptorSetCacheEntry& entry = cache.entries[index];
+    entry.layout = texture_set_layouts[i];
+    entry.image_info_offset = static_cast<u32>(cache.image_infos.size());
+    entry.image_info_count = texture_set_texture_counts[i] + texture_set_sampler_counts[i];
+    cache.image_infos.insert(cache.image_infos.end(), texture_set_image_infos[i],
+                             texture_set_image_infos[i] + entry.image_info_count);
+    entry.set = current_graphics_descriptor_sets_[texture_set_indices[i]];
   }
 
   u32 descriptor_sets_needed = (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetCount) - 1;
@@ -6936,6 +7092,30 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
   }
   u32 descriptor_sets_remaining =
       descriptor_sets_needed & ~current_graphics_descriptor_sets_bound_up_to_date_;
+  if (GetVulkanSettings().merge_descriptor_set_binds.Get()) {
+    static_assert(SPIRVShaderTranslator::kDescriptorSetSharedMemoryAndEDRAM == 0 &&
+                      SPIRVShaderTranslator::kDescriptorSetConstants == 1 &&
+                      SPIRVShaderTranslator::kDescriptorSetTexturesVertex == 2 &&
+                      SPIRVShaderTranslator::kDescriptorSetTexturesPixel == 3 &&
+                      SPIRVShaderTranslator::kDescriptorSetCount == 4,
+                  "PlanMergedDescriptorSetBind assumes this set numbering");
+    VkDescriptorSet merged_sets[4];
+    MergedDescriptorSetBind merged_bind;
+    if (PlanMergedDescriptorSetBind(descriptor_sets_needed, descriptor_sets_remaining,
+                                    current_graphics_descriptor_set_values_up_to_date_,
+                                    texture_set_layouts[0] == descriptor_set_layout_empty_,
+                                    current_graphics_descriptor_sets_, empty_descriptor_set_,
+                                    merged_sets, merged_bind)) {
+      // Always includes the constants set, the only one with dynamic offsets.
+      deferred_command_buffer_.CmdVkBindDescriptorSets(
+          VK_PIPELINE_BIND_POINT_GRAPHICS,
+          current_guest_graphics_pipeline_layout_->GetPipelineLayout(), merged_bind.first_set,
+          merged_bind.set_count, merged_sets + merged_bind.first_set,
+          static_cast<u32>(SPIRVShaderTranslator::kConstantBufferCount),
+          constant_bindings_.GetOffsets());
+      descriptor_sets_remaining = 0;
+    }
+  }
   u32 descriptor_set_index;
   while (rex::bit_scan_forward(descriptor_sets_remaining, &descriptor_set_index)) {
     u32 descriptor_set_mask_tzcnt =

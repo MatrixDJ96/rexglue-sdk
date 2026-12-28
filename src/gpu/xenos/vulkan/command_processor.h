@@ -743,6 +743,12 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   VkDescriptorPool shared_memory_and_edram_descriptor_pool_ = VK_NULL_HANDLE;
   VkDescriptorSet shared_memory_and_edram_descriptor_set_;
+  /**
+   * A set of descriptor_set_layout_empty_ (no descriptors), from the same pool, so that
+   * gpu.vulkan.merge_descriptor_set_binds can bind it in place of the vertex texture set of a draw
+   * whose vertex shader uses no textures. Null if its allocation failed.
+   */
+  VkDescriptorSet empty_descriptor_set_ = VK_NULL_HANDLE;
 
   /**
    * Bytes 0x0 to 0x3FF hold the 256 entry gamma ramp table as B10G10R10X2 data read as R10G10B10X2
@@ -956,6 +962,36 @@ class VulkanCommandProcessor : public CommandProcessor {
                 "Bit fields storing descriptor set validity must be large enough");
   /** Infos of the texture sets written in this submission, 0 = vertex, 1 = pixel. */
   KeptTextureDescriptors<VkDescriptorImageInfo> kept_texture_descriptors_[2];
+  /**
+   * Texture descriptor sets written in the current submission, by contents, so that draws with
+   * identical textures and samplers reuse them. Only valid within the submission they were written
+   * in (textures they reference can't be destroyed while that submission is pending).
+   *
+   * An open-addressing table per stage, emptied for a new submission by advancing the generation
+   * (no allocations once it has grown to the working size); the image infos of the entries are in a
+   * flat array.
+   */
+  struct TextureDescriptorSetCacheEntry {
+    u64 hash;
+    /** Empty unless texture_descriptor_set_cache_generation_. */
+    u64 generation;
+    VkDescriptorSetLayout layout;
+    u32 image_info_offset;
+    u32 image_info_count;
+    VkDescriptorSet set;
+  };
+  struct TextureDescriptorSetCache {
+    std::vector<TextureDescriptorSetCacheEntry> entries;
+    std::vector<VkDescriptorImageInfo> image_infos;
+    u32 count = 0;
+  };
+  TextureDescriptorSetCache texture_descriptor_set_cache_[2];
+  u64 texture_descriptor_set_cache_generation_ = 1;
+  u64 texture_descriptor_set_cache_submission_ = UINT64_MAX;
+  /** Index of the entry or UINT32_MAX if not in the table. */
+  u32 FindTextureDescriptorSetCacheEntry(u32 stage, u64 hash) const;
+  /** Index of the entry for the hash (new, or the one it replaces). */
+  u32 InsertTextureDescriptorSetCacheEntry(u32 stage, u64 hash);
 
   u64 current_float_constant_map_vertex_[4];
   u64 current_float_constant_map_pixel_[4];

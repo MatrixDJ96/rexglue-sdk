@@ -72,6 +72,14 @@ class VulkanSettings : public SettingOwner {
               "Upload shared memory pages not yet accessed by the GPU in the current submission at "
               "its beginning instead of interrupting the render pass",
               kRequiresRestart);
+  REX_SETTING(bool, reuse_texture_descriptor_sets, true,
+              "Reuse a texture descriptor set written earlier in the submission when a draw needs "
+              "identical contents");
+  REX_SETTING(
+      bool, merge_descriptor_set_binds, false,
+      "When a draw needs new constants and pixel shader textures but the same vertex shader "
+      "textures, bind its descriptor sets with one call instead of two (an empty set stands "
+      "in for absent vertex shader textures)");
   REX_SETTING(bool, skip_unused_index_address, true,
               "Don't upload the system constants again when only the index buffer address changed "
               "and the vertex shader doesn't read it");
