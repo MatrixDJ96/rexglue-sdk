@@ -85,6 +85,8 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
   bool mark_valid = true;
   /** True makes UploadRanges fail without marking the pages valid. */
   bool fail_uploads = false;
+  /** Runs at the end of UploadRanges when set, to write to memory that is being uploaded. */
+  std::function<void()> on_upload;
   std::vector<std::pair<rex::u32, rex::u32>> recorded;
   /** The ranges reported as used by the GPU, with the number of uploads before each. */
   std::vector<std::tuple<rex::u32, rex::u32, rex::u32>> used;
@@ -114,6 +116,9 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
     }
     if (record) {
       recorded.insert(recorded.end(), ranges.begin(), ranges.end());
+    }
+    if (on_upload) {
+      on_upload();
     }
     return true;
   }

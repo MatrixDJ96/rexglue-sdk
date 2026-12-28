@@ -2566,6 +2566,10 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
 
   const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
   draw_request_ranges_.clear();
+  // The CPU may have written a vertex buffer whose fetch constant is not written again.
+  if (shared_memory_->TakePagesInvalidated()) {
+    InvalidateAllVertexBufferResidency();
+  }
   u64 vfetch_gathered[2] = {};
   const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
       constant_map_vertex.vertex_fetch_bitmap, vertex_buffers_in_sync_,

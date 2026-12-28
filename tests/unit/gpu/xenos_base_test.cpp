@@ -545,6 +545,70 @@ REX_TEST_CASE_METHOD(Fixture, "Unchanged pages are not uploaded again",
     REQUIRE(shared.RequestRange(kStart, length));
     CHECK(shared.pages == 9);
   }
+  SECTION("a page written while it is uploaded is uploaded again, even with the hashed data") {
+    const rex::u32 page_size = rex::u32{1} << page_size_log2;
+    std::memset(data, 0xAA, length);
+    invalidate();
+    // The copy of page 3 may hold what the CPU wrote after the page was hashed.
+    shared.on_upload = [&] {
+      auto lock = shared.AcquireLock();
+      shared.OnPhysicalWrite({kStart + 3 * page_size, page_size}, true);
+    };
+    REQUIRE(shared.RequestRange(kStart, length));
+    shared.on_upload = nullptr;
+    REQUIRE(shared.pages == 16);
+    CHECK_FALSE(shared.GetRangeContentHash(kStart, length, new_hash));
+    CHECK(shared.GetRangeContentHash(kStart, 3 * page_size, new_hash));
+    CHECK(shared.GetRangeContentHash(kStart + 4 * page_size, 4 * page_size, new_hash));
+
+    REQUIRE(shared.RequestRange(kStart, length));
+    CHECK(shared.pages == 17);
+    CHECK(shared.recorded.back() ==
+          std::pair<rex::u32, rex::u32>((kStart >> page_size_log2) + 3, 1));
+    CHECK(shared.GetRangeContentHash(kStart, length, new_hash));
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Invalidated pages are reported once, until the next invalidation",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  constexpr rex::u32 kStart = 0x100000;
+  const auto write = [&] {
+    auto lock = shared.AcquireLock();
+    shared.OnPhysicalWrite({kStart, 0x100}, true);
+  };
+
+  REQUIRE(shared.RequestRange(kStart, 0x100));
+  shared.RangeWrittenByGPU(kStart, 0x100);
+  CHECK_FALSE(shared.TakePagesInvalidated());
+
+  SECTION("a CPU write") {
+    write();
+    write();
+  }
+  SECTION("all pages") {
+    shared.InvalidateAllPages();
+  }
+  SECTION("the pages that the GPU did not write") {
+    shared.SetSystemPageFlagsValidWithGPUDataWritten();
+  }
+  SECTION("a CPU write while the range is requested") {
+    write();
+    CHECK(shared.TakePagesInvalidated());
+    shared.on_upload = write;
+    REQUIRE(shared.RequestRange(kStart, 0x100));
+  }
+  SECTION("a failed upload of hashed pages") {
+    shared.SetSkipUnchangedUploads(true);
+    write();
+    CHECK(shared.TakePagesInvalidated());
+    shared.fail_uploads = true;
+    CHECK_FALSE(shared.RequestRange(kStart, 0x100));
+  }
+  CHECK(shared.TakePagesInvalidated());
+  CHECK_FALSE(shared.TakePagesInvalidated());
 }
 
 REX_TEST_CASE_METHOD(Fixture,

@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -110,6 +111,16 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   bool RequestRanges(const std::pair<u32, u32>* ranges, size_t count);
   bool RequestRange(u32 start, u32 length);
+
+  /**
+   * Returns whether any page may have become invalid since the last call, so that ranges requested
+   * before must be requested again. Called on the GPU thread, before the ranges of a draw are
+   * collected: an invalidation after the call is returned by the next one.
+   */
+  bool TakePagesInvalidated() {
+    return pages_invalidated_.load(std::memory_order_relaxed) &&
+           pages_invalidated_.exchange(false, std::memory_order_acquire);
+  }
 
   /**
    * Marks the range as modified by the CPU and invalidates GPU written pages inside it. Unless
@@ -251,6 +262,11 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   void RemoveUnchangedUploadRanges();
   /**
+   * Clears the fingerprints of the pages in upload_ranges_ that became invalid before they were
+   * copied: the copy may hold other data than what was hashed.
+   */
+  void ClearHashesOfRewrittenUploads();
+  /**
    * After MarkRangeValid for a range whose data could not be uploaded: makes
    * the next request upload it (the protection stays; the content
    * fingerprints are cleared).
@@ -278,6 +294,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   std::vector<std::pair<u32, u32>> upload_ranges_;
   /** Ranges merged by RequestRanges, used only on the GPU thread. */
   std::vector<std::pair<u32, u32>> merged_ranges_;
+
+  /** Set after valid bits are cleared, on any thread. */
+  std::atomic<bool> pages_invalidated_{false};
 
   // Members below are guarded by the memory watch lock.
 

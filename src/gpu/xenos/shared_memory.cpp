@@ -111,6 +111,7 @@ void SharedMemory::InvalidateAllPages() {
   }
   std::fill(system_page_flags_valid_and_gpu_written_.begin(),
             system_page_flags_valid_and_gpu_written_.end(), static_cast<u64>(0));
+  pages_invalidated_.store(true, std::memory_order_release);
 }
 
 void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
@@ -119,6 +120,7 @@ void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
   for (u32 i = 0; i < num_system_page_flags_; ++i) {
     StoreBits(system_page_flags_valid_[i], system_page_flags_valid_and_gpu_written_[i]);
   }
+  pages_invalidated_.store(true, std::memory_order_release);
 }
 
 void SharedMemory::SetExactWriteInvalidation(bool exact) {
@@ -175,6 +177,21 @@ void SharedMemory::RemoveUnchangedUploadRanges() {
   upload_ranges_ = std::move(changed_ranges);
 }
 
+void SharedMemory::ClearHashesOfRewrittenUploads() {
+  // The guest data was copied before the valid bits are read.
+  std::atomic_thread_fence(std::memory_order_acquire);
+  for (const auto& [page_first, page_count] : upload_ranges_) {
+    if (AreAllPagesValidUnlocked(page_first << page_size_log2_, page_count << page_size_log2_)) {
+      continue;
+    }
+    for (u32 page = page_first; page < page_first + page_count; ++page) {
+      if (!AreAllPagesValidUnlocked(page << page_size_log2_, u32{1} << page_size_log2_)) {
+        page_content_hashes_[page] = 0;
+      }
+    }
+  }
+}
+
 void SharedMemory::InvalidateRangeForReupload(u32 start, u32 length) {
   if (!length || start >= kBufferSize) {
     return;
@@ -198,6 +215,7 @@ void SharedMemory::InvalidateRangeForReupload(u32 start, u32 length) {
     u64& valid = system_page_flags_valid_[i];
     StoreBits(valid, valid & ~bits);
   }
+  pages_invalidated_.store(true, std::memory_order_release);
 }
 
 void SharedMemory::ClearCache() {
@@ -666,6 +684,9 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
     }
     return false;
   }
+  if (!page_content_hashes_.empty()) {
+    ClearHashesOfRewrittenUploads();
+  }
   for (size_t i = 0; i < merged_count; ++i) {
     RangeAccessedByGpu(merged[i].first, merged[i].second);
   }
@@ -737,6 +758,7 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
     StoreBits(system_page_flags_valid_[i], system_page_flags_valid_[i] & ~invalidate_bits);
     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
   }
+  pages_invalidated_.store(true, std::memory_order_release);
 
   FireWatchesLocked(page_first, page_last, false);
 
