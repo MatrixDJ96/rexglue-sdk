@@ -27,6 +27,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/chrono.h>
 #include "gpu/xenos/command_processor.h"
+#include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/fable2/fable2_skinning.h"
 #include "gpu/xenos/fable2/fable2_terrain_tess.h"
 #include "gpu/xenos/frame_events.h"
@@ -221,8 +222,8 @@ void CommandProcessor::InvalidateVertexBufferResidencyRange(u32 first_vfetch, u3
     return;
   }
   last_vfetch = std::min(last_vfetch, static_cast<u32>(kVertexFetchCount - 1));
-  for (u32 vfetch_index = first_vfetch; vfetch_index <= last_vfetch; ++vfetch_index) {
-    InvalidateVertexBufferResidency(vfetch_index);
+  for (u32 word = first_vfetch >> 6; word <= last_vfetch >> 6; ++word) {
+    vertex_buffers_in_sync_[word] &= ~VertexFetchRangeWordMask(word, first_vfetch, last_vfetch);
   }
 }
 

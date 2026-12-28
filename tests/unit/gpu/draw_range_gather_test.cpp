@@ -26,6 +26,7 @@ using rex::u32;
 using rex::u64;
 using rex::gpu::GatherVertexFetchRanges;
 using rex::gpu::VertexFetchGatherError;
+using rex::gpu::VertexFetchRangeWordMask;
 using rex::xenos::FetchConstantType;
 using rex::xenos::VertexFetch;
 using Ranges = std::vector<std::pair<u32, u32>>;
@@ -159,4 +160,34 @@ REX_TEST_CASE("The vertex fetch gatherer appends to the ranges and marks indices
   CHECK(ranges == Ranges{RangeOf(constants.fetches[63]), RangeOf(constants.fetches[95])});
   CHECK(gathered[0] == u64{1} << 63);
   CHECK(gathered[1] == u64{1} << 31);
+}
+
+REX_TEST_CASE("The vertex fetch gatherer skips each constant in sync in every bitmap word",
+              "[gpu][xenos]") {
+  const Constants constants;
+  const u32 bitmap[3] = {~0u, ~0u, ~0u};
+  for (u32 index = 0; index < constants.fetches.size(); ++index) {
+    // Every constant but one is in sync.
+    u64 in_sync[2] = {~u64{0}, ~u64{0}};
+    in_sync[index >> 6] &= ~(u64{1} << (index & 63));
+    Ranges ranges;
+    u64 gathered[2] = {};
+    REQUIRE(GatherVertexFetchRanges(bitmap, in_sync, false, constants.Getter(), ranges, gathered)
+                .error == VertexFetchGatherError::kNone);
+    REQUIRE(ranges == Ranges{RangeOf(constants.fetches[index])});
+    REQUIRE(gathered[index >> 6] == u64{1} << (index & 63));
+    REQUIRE(gathered[(index >> 6) ^ 1] == 0);
+  }
+}
+
+REX_TEST_CASE("The vertex fetch range mask matches the constants one by one", "[gpu][xenos]") {
+  for (u32 first = 0; first < rex::xenos::kVertexFetchConstantCount; ++first) {
+    u64 expected[2] = {};
+    for (u32 last = first; last < rex::xenos::kVertexFetchConstantCount; ++last) {
+      expected[last >> 6] |= u64{1} << (last & 63);
+      for (u32 word = first >> 6; word <= last >> 6; ++word) {
+        REQUIRE(VertexFetchRangeWordMask(word, first, last) == expected[word]);
+      }
+    }
+  }
 }
