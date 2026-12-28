@@ -1275,10 +1275,13 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 }
               } else {
                 builder_->addCapability(spv::CapabilityDerivativeControl);
+                const spv::Id gradient_coordinate = instr.attributes.unnormalized_coordinates
+                                                        ? coordinates[0]
+                                                        : coordinates_operand;
                 gradient_h_1d =
-                    builder_->createUnaryOp(spv::OpDPdxCoarse, type_float, coordinates[0]);
+                    builder_->createUnaryOp(spv::OpDPdxCoarse, type_float, gradient_coordinate);
                 gradient_v_1d =
-                    builder_->createUnaryOp(spv::OpDPdyCoarse, type_float, coordinates[0]);
+                    builder_->createUnaryOp(spv::OpDPdyCoarse, type_float, gradient_coordinate);
               }
               gradient_h_1d = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float,
                                                                  gradient_h_1d, lod_gradient_scale);
@@ -1295,7 +1298,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               if (instr.attributes.use_register_gradients) {
                 for (u32 i = 0; i < 2; ++i) {
                   spv::Id register_gradient_3d = builder_->createLoad(
-                      i ? var_main_tfetch_gradients_h_ : var_main_tfetch_gradients_v_,
+                      i ? var_main_tfetch_gradients_v_ : var_main_tfetch_gradients_h_,
                       spv::NoPrecision);
                   spv::Id register_gradient_x =
                       builder_->createCompositeExtract(register_gradient_3d, type_float, 0);
@@ -1316,12 +1319,17 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                       builder_->createCompositeConstruct(type_float2, id_vector_temp_);
                 }
               } else {
-                id_vector_temp_.clear();
-                for (u32 i = 0; i < 2; ++i) {
-                  id_vector_temp_.push_back(coordinates[i]);
+                // Rounding an offset into the coordinates can change their derivatives between the
+                // taps of a filter kernel.
+                spv::Id gradient_coordinate_vector = coordinates_operand;
+                if (instr.attributes.unnormalized_coordinates) {
+                  id_vector_temp_.clear();
+                  for (u32 i = 0; i < 2; ++i) {
+                    id_vector_temp_.push_back(coordinates[i]);
+                  }
+                  gradient_coordinate_vector =
+                      builder_->createCompositeConstruct(type_float2, id_vector_temp_);
                 }
-                spv::Id gradient_coordinate_vector =
-                    builder_->createCompositeConstruct(type_float2, id_vector_temp_);
                 builder_->addCapability(spv::CapabilityDerivativeControl);
                 gradients_h = builder_->createUnaryOp(spv::OpDPdxCoarse, type_float2,
                                                       gradient_coordinate_vector);
@@ -1343,9 +1351,15 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                     id_vector_temp_.clear();
                     for (u32 j = 0; j < 3; ++j) {
                       REX_ASSERT(size[j] != spv::NoResult);
-                      id_vector_temp_.push_back(builder_->CreateNoContractionBinOp(
-                          spv::OpFDiv, type_float,
-                          builder_->createCompositeExtract(gradient_ref, type_float, j), size[j]));
+                      spv::Id gradient_component =
+                          builder_->createCompositeExtract(gradient_ref, type_float, j);
+                      spv::Id gradient_normalized = builder_->CreateNoContractionBinOp(
+                          spv::OpFDiv, type_float, gradient_component, size[j]);
+                      // Stacked textures are addressed in layers, not normalized.
+                      id_vector_temp_.push_back(
+                          j == 2 ? builder_->createTriOp(spv::OpSelect, type_float, data_is_3d,
+                                                         gradient_normalized, gradient_component)
+                                 : gradient_normalized);
                     }
                     gradient_ref = builder_->createCompositeConstruct(type_float3, id_vector_temp_);
                   }
@@ -1443,17 +1457,25 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             if (use_computed_lod &&
                 (vol_mag_filter_is_fetch_const || vol_min_filter_is_fetch_const ||
                  vol_mag_filter_is_linear != vol_min_filter_is_linear)) {
-              spv::Id layer_max_gradient = builder_->CreateBinBuiltinCall(
-                  type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,
-                  builder_->createCompositeExtract(gradients_h, type_float, 2),
-                  builder_->createCompositeExtract(gradients_v, type_float, 2));
-              if (!instr.attributes.unnormalized_coordinates) {
+              auto layer_gradient_magnitude = [&](spv::Id gradients) {
+                return builder_->CreateUnaryBuiltinCall(
+                    type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs,
+                    builder_->createCompositeExtract(gradients, type_float, 2));
+              };
+              spv::Id layer_gradient_h = layer_gradient_magnitude(gradients_h);
+              spv::Id layer_gradient_v = layer_gradient_magnitude(gradients_v);
+              spv::Id layer_max_gradient =
+                  builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,
+                                                 layer_gradient_h, layer_gradient_v);
+              // Implicit gradients are of the layer coordinate, already denormalized.
+              if (instr.attributes.use_register_gradients &&
+                  !instr.attributes.unnormalized_coordinates) {
                 REX_ASSERT(size[2] != spv::NoResult);
                 layer_max_gradient = builder_->CreateNoContractionBinOp(
                     spv::OpFMul, type_float, layer_max_gradient, size[2]);
               }
               spv::Id is_minifying_z =
-                  builder_->createBinOp(spv::OpFOrdLessThan, type_bool, layer_max_gradient,
+                  builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool, layer_max_gradient,
                                         builder_->makeFloatConstant(1.0f));
               spv::Id vol_mag_filter_is_linear_loaded =
                   vol_mag_filter_is_fetch_const

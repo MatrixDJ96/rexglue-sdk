@@ -807,11 +807,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     }
     u32 offsets_needed = offsets_not_zero & used_result_nonzero_components;
     if (!instr.attributes.unnormalized_coordinates || offsets_needed) {
-      coord_src = dxbc::Src::R(system_temp_result_);
       dxbc::Dest coord_dest(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components));
       if (instr.attributes.unnormalized_coordinates) {
         if (offsets_needed) {
-          a_.OpAdd(coord_dest, coord_operand, offsets_src);
+          a_.OpAdd(coord_dest, coord_src, offsets_src);
         }
       } else {
         REX_ASSERT((size_needed_components & used_result_nonzero_components) ==
@@ -822,6 +821,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           a_.OpMul(coord_dest, coord_operand, dxbc::Src::R(size_and_is_3d_temp));
         }
       }
+      coord_src = dxbc::Src::R(system_temp_result_);
     }
     a_.OpFrc(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components), coord_src);
     if (coord_operand_temp_pushed) {
@@ -1042,7 +1042,15 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       default:
         break;
     }
-    if (coord_operand_temp_pushed) {
+    // Rounding an offset into the coordinates can change their derivatives between the taps of a
+    // filter kernel, so normalized 1D and 2D fetches derive the operand, which must stay alive.
+    const bool derive_before_offset =
+        instr.opcode == FetchOpcode::kTextureFetch && use_computed_lod &&
+        !instr.attributes.use_register_gradients && !instr.attributes.unnormalized_coordinates &&
+        instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap &&
+        (instr.dimension == xenos::FetchOpDimension::k1D ||
+         instr.dimension == xenos::FetchOpDimension::k2D);
+    if (coord_operand_temp_pushed && !derive_before_offset) {
       PopSystemTemp();
     }
 
@@ -1229,24 +1237,26 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                        dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(size_and_is_3d_temp));
               a_.OpDiv(dxbc::Dest::R(grad_v_temp, grad_norm_mask), dxbc::Src::R(grad_v_temp),
                        dxbc::Src::R(size_and_is_3d_temp));
-              REX_ASSERT((size_needed_components & 0b1100) == 0b1100);
-              a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
-              a_.OpDiv(dxbc::Dest::R(grad_h_lod_temp, 0b0100),
-                       dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kZZZZ),
-                       dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
-              a_.OpDiv(dxbc::Dest::R(grad_v_temp, 0b0100),
-                       dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ),
-                       dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
-              a_.OpEndIf();
+              if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+                REX_ASSERT((size_needed_components & 0b1100) == 0b1100);
+                a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
+                a_.OpDiv(dxbc::Dest::R(grad_h_lod_temp, 0b0100),
+                         dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kZZZZ),
+                         dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
+                a_.OpDiv(dxbc::Dest::R(grad_v_temp, 0b0100),
+                         dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ),
+                         dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
+                a_.OpEndIf();
+              }
             }
           } else {
             // Implicit gradients use coarse derivatives, as Direct3D 11.3 sampling does.
-            a_.OpDerivRTXCoarse(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
-                                dxbc::Src::R(coord_and_sampler_temp));
+            const dxbc::Src gradient_src =
+                derive_before_offset ? coord_operand : dxbc::Src::R(coord_and_sampler_temp);
+            a_.OpDerivRTXCoarse(dxbc::Dest::R(grad_h_lod_temp, grad_mask), gradient_src);
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask), dxbc::Src::R(grad_h_lod_temp),
                      lod_src);
-            a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask),
-                                dxbc::Src::R(coord_and_sampler_temp));
+            a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask), gradient_src);
             a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp), lod_src);
           }
           if (instr.dimension == xenos::FetchOpDimension::k1D) {
@@ -1307,9 +1317,11 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           REX_ASSERT((size_needed_components & 0b1000) == 0b1000);
           a_.OpIf(false, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
           a_.OpMax(dxbc::Dest::R(srv_selection_temp, 0b1000),
-                   dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kZZZZ),
-                   dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ));
-          if (!instr.attributes.unnormalized_coordinates) {
+                   dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kZZZZ).Abs(),
+                   dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ).Abs());
+          // Implicit gradients are of the layer coordinate, already denormalized.
+          if (instr.attributes.use_register_gradients &&
+              !instr.attributes.unnormalized_coordinates) {
             REX_ASSERT((size_needed_components & 0b0100) == 0b0100);
             a_.OpMul(dxbc::Dest::R(srv_selection_temp, 0b1000),
                      dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW),
@@ -1603,6 +1615,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
+    if (coord_operand_temp_pushed && derive_before_offset) {
+      PopSystemTemp();
+    }
     PopSystemTemp();
 
     // Gamma is applied after filtering as host sampler filtering is outside translator control.

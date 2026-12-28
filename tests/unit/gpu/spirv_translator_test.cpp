@@ -26,6 +26,7 @@
 
 #include <rex/string/text.h>
 #include <rex/types.h>
+#include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/ucode.h>
 
@@ -942,6 +943,64 @@ u32 CountMultipliesBy(const std::vector<u32>& words, float value) {
   return multiplies;
 }
 
+using Definitions = std::unordered_map<u32, std::span<const u32>>;
+
+spv::Op OpcodeOf(std::span<const u32> instruction) {
+  return static_cast<spv::Op>(instruction[0] & 0xFFFF);
+}
+
+/** Maps the result ids of the instructions between a texture fetch's operands and its sample. */
+Definitions FindDefinitions(const std::vector<u32>& words) {
+  Definitions definitions;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    switch (static_cast<spv::Op>(words[i] & 0xFFFF)) {
+      case spv::OpExtInst:
+      case spv::OpConstant:
+      case spv::OpLoad:
+      case spv::OpVectorShuffle:
+      case spv::OpCompositeConstruct:
+      case spv::OpCompositeExtract:
+      case spv::OpFMul:
+      case spv::OpFDiv:
+      case spv::OpVectorTimesScalar:
+      case spv::OpSelect:
+      case spv::OpFOrdGreaterThan:
+      case spv::OpDPdxCoarse:
+      case spv::OpDPdyCoarse:
+      case spv::OpImageSampleExplicitLod:
+        definitions[words[i + 2]] = std::span<const u32>(words).subspan(i, words[i] >> 16);
+        break;
+      default:
+        break;
+    }
+  }
+  return definitions;
+}
+
+/** Returns the horizontal and vertical gradient ids of the first image sample. */
+std::array<u32, 2> SampleGradients(const std::vector<u32>& words) {
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpImageSampleExplicitLod) {
+      REQUIRE(words[i + 5] == u32{spv::ImageOperandsGradMask});
+      return {words[i + 6], words[i + 7]};
+    }
+  }
+  FAIL("no image sample");
+  return {};
+}
+
+/** Follows first operands from an id to a load and returns the variable it reads. */
+u32 LoadedVariable(const Definitions& definitions, u32 id) {
+  while (true) {
+    REQUIRE(definitions.contains(id));
+    const std::span<const u32> definition = definitions.at(id);
+    if (OpcodeOf(definition) == spv::OpLoad) {
+      return definition[3];
+    }
+    id = definition[3];
+  }
+}
+
 }  // namespace
 
 REX_TEST_CASE("A scalar kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
@@ -1558,4 +1617,101 @@ REX_TEST_CASE("Interlock draws ask only for pixel modifications with a sample co
   specialization.msaa_samples.reset();
   SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK_FALSE(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
+}
+
+REX_TEST_CASE("A normalized 1D or 2D fetch derives its coordinates before the offset", "[gpu]") {
+  using rex::xenos::FetchOpDimension;
+  for (FetchOpDimension dimension : {FetchOpDimension::k1D, FetchOpDimension::k2D}) {
+    const std::vector<u32> words = Translate(rex::test::BuildTextureFetchUcode(
+        rex::xenos::ucode::FetchOpcode::kTextureFetch, dimension, false, false));
+    const Definitions definitions = FindDefinitions(words);
+    u32 derivatives = 0;
+    for (const auto& [id, definition] : definitions) {
+      if (OpcodeOf(definition) != spv::OpDPdxCoarse && OpcodeOf(definition) != spv::OpDPdyCoarse) {
+        continue;
+      }
+      ++derivatives;
+      // The components of the operand register, with no arithmetic between.
+      REQUIRE(definitions.contains(definition[3]));
+      CHECK(OpcodeOf(definitions.at(definition[3])) ==
+            (dimension == FetchOpDimension::k1D ? spv::OpCompositeExtract : spv::OpVectorShuffle));
+    }
+    CHECK(derivatives == 2);
+  }
+}
+
+REX_TEST_CASE("A fetch samples with the register gradients in horizontal and vertical order",
+              "[gpu]") {
+  using rex::xenos::FetchOpDimension;
+  for (FetchOpDimension dimension :
+       {FetchOpDimension::k2D, FetchOpDimension::k3DOrStacked, FetchOpDimension::kCube}) {
+    for (bool unnormalized : {false, true}) {
+      const std::vector<u32> words = Translate(rex::test::BuildTextureFetchUcode(
+          rex::xenos::ucode::FetchOpcode::kTextureFetch, dimension, unnormalized, true));
+      const Definitions definitions = FindDefinitions(words);
+      const std::array<u32, 2> gradients = SampleGradients(words);
+      const u32 horizontal = LoadedVariable(definitions, gradients[0]);
+      const u32 vertical = LoadedVariable(definitions, gradients[1]);
+      // The horizontal gradients are stored first.
+      std::vector<u32> stores;
+      for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+        if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpStore &&
+            (words[i + 1] == horizontal || words[i + 1] == vertical)) {
+          stores.push_back(words[i + 1]);
+        }
+      }
+      CHECK(horizontal != vertical);
+      REQUIRE_FALSE(stores.empty());
+      CHECK(stores.front() == horizontal);
+    }
+  }
+}
+
+REX_TEST_CASE("A stacked fetch minifies when a layer gradient is over 1 in magnitude", "[gpu]") {
+  for (bool register_gradients : {false, true}) {
+    for (bool unnormalized : {false, true}) {
+      const std::vector<u32> words = Translate(rex::test::BuildTextureFetchUcode(
+          rex::xenos::ucode::FetchOpcode::kTextureFetch, rex::xenos::FetchOpDimension::k3DOrStacked,
+          unnormalized, register_gradients));
+      const Definitions definitions = FindDefinitions(words);
+      const auto is_ext = [&definitions](u32 id, u32 instruction) {
+        const auto it = definitions.find(id);
+        return it != definitions.end() && OpcodeOf(it->second) == spv::OpExtInst &&
+               it->second[4] == instruction;
+      };
+      u32 comparisons = 0;
+      for (const auto& [id, definition] : definitions) {
+        if (OpcodeOf(definition) != spv::OpFOrdGreaterThan ||
+            !definitions.contains(definition[4]) ||
+            OpcodeOf(definitions.at(definition[4])) != spv::OpConstant ||
+            definitions.at(definition[4])[3] != std::bit_cast<u32>(1.0f)) {
+          continue;
+        }
+        u32 magnitude = definition[3];
+        // Only normalized register gradients are scaled to layers.
+        if (register_gradients && !unnormalized) {
+          REQUIRE(definitions.contains(magnitude));
+          REQUIRE(OpcodeOf(definitions.at(magnitude)) == spv::OpFMul);
+          magnitude = definitions.at(magnitude)[3];
+        }
+        REQUIRE(is_ext(magnitude, GLSLstd450NMax));
+        CHECK(is_ext(definitions.at(magnitude)[5], GLSLstd450FAbs));
+        CHECK(is_ext(definitions.at(magnitude)[6], GLSLstd450FAbs));
+        ++comparisons;
+      }
+      CHECK(comparisons == 1);
+
+      if (register_gradients && unnormalized) {
+        // Z is normalized only for a 3D texture.
+        for (u32 gradient : SampleGradients(words)) {
+          const std::span<const u32> scaled = definitions.at(gradient);
+          REQUIRE(OpcodeOf(scaled) == spv::OpVectorTimesScalar);
+          const std::span<const u32> vector = definitions.at(scaled[3]);
+          REQUIRE(OpcodeOf(vector) == spv::OpCompositeConstruct);
+          REQUIRE(definitions.contains(vector[5]));
+          CHECK(OpcodeOf(definitions.at(vector[5])) == spv::OpSelect);
+        }
+      }
+    }
+  }
 }

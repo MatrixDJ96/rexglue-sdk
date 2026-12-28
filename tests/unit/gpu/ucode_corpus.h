@@ -221,6 +221,34 @@ inline std::vector<rex::u32> BuildPixelUcode(rex::u32 tfetch_count, rex::u32 alu
   return detail::AssembleExecs(instructions);
 }
 
+/**
+ * Builds a pixel shader of one texture fetch, r3 from tf0 at the coordinates in r0. With register
+ * gradients, setGradientH r1 and setGradientV r2 come first.
+ */
+inline std::vector<rex::u32> BuildTextureFetchUcode(rex::xenos::ucode::FetchOpcode opcode,
+                                                    rex::xenos::FetchOpDimension dimension,
+                                                    bool unnormalized, bool register_gradients) {
+  namespace detail = ucode_corpus_detail;
+  using rex::xenos::ucode::FetchOpcode;
+  const auto fetch = [](FetchOpcode fetch_opcode, rex::u32 src) {
+    detail::Instruction instruction = detail::TextureFetch2D(3, src, 0);
+    instruction.words[0] =
+        (instruction.words[0] & ~rex::u32{0b11111}) | std::to_underlying(fetch_opcode);
+    return instruction;
+  };
+  std::vector<detail::Instruction> instructions;
+  if (register_gradients) {
+    instructions.push_back(fetch(FetchOpcode::kSetTextureGradientsHorz, 1));
+    instructions.push_back(fetch(FetchOpcode::kSetTextureGradientsVert, 2));
+  }
+  detail::Instruction instruction = fetch(opcode, 0);
+  instruction.words[0] |= rex::u32{unnormalized} << 25;
+  instruction.words[2] = (instruction.words[2] & ~(rex::u32{0b11} << 14)) |
+                         (std::to_underlying(dimension) << 14) | rex::u32{register_gradients};
+  instructions.push_back(instruction);
+  return detail::AssembleExecs(instructions);
+}
+
 /** A pixel shader of one exec_end that exports r0 to oC0. */
 inline std::vector<rex::u32> BuildTrivialPixelUcode() {
   namespace detail = ucode_corpus_detail;

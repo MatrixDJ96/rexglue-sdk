@@ -11,13 +11,16 @@
 
 #include "rex_test.h"
 
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <utility>
 #include <vector>
 
 #include <rex/settings_registry.h>
+#include <rex/string/text.h>
 #include <rex/types.h>
+#include <rex/xenos/fetch.h>
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
@@ -80,6 +83,18 @@ std::vector<u32> MemExportUcode() {
   ucode[6] = std::to_underlying(ExportRegister::kExportData0) | (1 << 15) | (0b1111 << 16);
   ucode[8] = (kMax << 24) | (u32{0b111} << 29);
   return ucode;
+}
+
+/** Walks the DXBC of a pixel shader of one texture fetch. */
+rex::test::DXBCShaderStats TranslateFetch(rex::xenos::FetchOpDimension dimension, bool unnormalized,
+                                          bool register_gradients) {
+  XenosOwner settings;
+  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(rex::test::TranslateDXBC(
+      rex::test::BuildTextureFetchUcode(rex::xenos::ucode::FetchOpcode::kTextureFetch, dimension,
+                                        unnormalized, register_gradients),
+      rex::xenos::ShaderType::kPixel, false, settings));
+  REQUIRE(stats.found);
+  return stats;
 }
 
 }  // namespace
@@ -239,4 +254,133 @@ REX_TEST_CASE("A relative float constant index is clamped to the constants in DX
     REQUIRE(index);
     CHECK(rex::test::DecodeDXBCTempComponent(max, 1) == index);
   }
+}
+
+REX_TEST_CASE("A normalized 1D or 2D fetch derives its coordinates before the offset in DXBC",
+              "[gpu]") {
+  using rex::gpu::dxbc::Opcode;
+  using rex::xenos::FetchOpDimension;
+  for (FetchOpDimension dimension : {FetchOpDimension::k1D, FetchOpDimension::k2D}) {
+    const rex::test::DXBCShaderStats stats = TranslateFetch(dimension, false, false);
+    for (Opcode opcode : {Opcode::kDerivRTXCoarse, Opcode::kDerivRTYCoarse}) {
+      REQUIRE(rex::test::CountOpcode(stats, opcode) == 1);
+      const auto derivative =
+          rex::test::InstructionDwords(stats, rex::test::FirstIndexOf(stats, {opcode}));
+      REQUIRE(derivative.size() == 5);
+      // The source is r0, the operand of the fetch.
+      CHECK(derivative[4] == 0);
+    }
+  }
+}
+
+REX_TEST_CASE("The derivatives of a relatively addressed coordinate read its intact copy in DXBC",
+              "[gpu]") {
+  using rex::gpu::dxbc::Opcode;
+  XenosOwner settings;
+  std::vector<u32> ucode =
+      rex::test::BuildTextureFetchUcode(rex::xenos::ucode::FetchOpcode::kTextureFetch,
+                                        rex::xenos::FetchOpDimension::k2D, false, false);
+  // The coordinates come from r[aL].
+  ucode[3] |= 1 << 11;
+  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
+      rex::test::TranslateDXBC(ucode, rex::xenos::ShaderType::kPixel, false, settings));
+  REQUIRE(stats.found);
+  REQUIRE(stats.walked_dwords == stats.length_dwords);
+  // The only mov from x0 copies the operand to a temp.
+  size_t copy = SIZE_MAX;
+  for (size_t i = 0; i < stats.sequence.size(); ++i) {
+    const auto mov = rex::test::InstructionDwords(stats, i);
+    if (stats.sequence[i] == u32{std::to_underlying(Opcode::kMov)} && mov.size() > 3 &&
+        ((mov[1] >> 12) & 0xFF) == std::to_underlying(rex::gpu::dxbc::OperandType::kTemp) &&
+        ((mov[3] >> 12) & 0xFF) ==
+            std::to_underlying(rex::gpu::dxbc::OperandType::kIndexableTemp)) {
+      REQUIRE(copy == SIZE_MAX);
+      copy = i;
+    }
+  }
+  REQUIRE(copy != SIZE_MAX);
+  const u32 operand_temp = rex::test::InstructionDwords(stats, copy)[2];
+  for (Opcode opcode : {Opcode::kDerivRTXCoarse, Opcode::kDerivRTYCoarse}) {
+    REQUIRE(rex::test::CountOpcode(stats, opcode) == 1);
+    const size_t index = rex::test::FirstIndexOf(stats, {opcode});
+    REQUIRE(index > copy);
+    const auto derivative = rex::test::InstructionDwords(stats, index);
+    REQUIRE(derivative.size() == 5);
+    CHECK(((derivative[3] >> 12) & 0xFF) == std::to_underlying(rex::gpu::dxbc::OperandType::kTemp));
+    CHECK(derivative[4] == operand_temp);
+    for (size_t i = copy + 1; i < index; ++i) {
+      CHECK_FALSE(rex::test::WritesDXBCTempComponent(stats, i, {operand_temp, 0}));
+      CHECK_FALSE(rex::test::WritesDXBCTempComponent(stats, i, {operand_temp, 1}));
+    }
+  }
+}
+
+REX_TEST_CASE("Only a 3D or stacked fetch normalizes the Z of register gradients in DXBC",
+              "[gpu]") {
+  using rex::gpu::dxbc::Opcode;
+  using rex::xenos::FetchOpDimension;
+  for (FetchOpDimension dimension : {FetchOpDimension::k1D, FetchOpDimension::k2D}) {
+    // One division each for the horizontal and the vertical gradients.
+    CHECK(rex::test::CountOpcode(TranslateFetch(dimension, true, true), Opcode::kDiv) ==
+          rex::test::CountOpcode(TranslateFetch(dimension, true, false), Opcode::kDiv) + 2);
+  }
+  CHECK(rex::test::CountOpcode(TranslateFetch(FetchOpDimension::k3DOrStacked, true, true),
+                               Opcode::kDiv) ==
+        rex::test::CountOpcode(TranslateFetch(FetchOpDimension::k3DOrStacked, true, false),
+                               Opcode::kDiv) +
+            4);
+}
+
+REX_TEST_CASE("A stacked fetch compares the magnitude of its layer gradients in DXBC", "[gpu]") {
+  using rex::gpu::dxbc::Opcode;
+  // The extended operand token of an absolute value.
+  constexpr u32 kAbsolute =
+      u32{std::to_underlying(rex::gpu::dxbc::ExtendedOperandType::kModifier)} |
+      (u32{std::to_underlying(rex::gpu::dxbc::OperandModifier::kAbsolute)} << 6);
+  for (bool register_gradients : {false, true}) {
+    for (bool unnormalized : {false, true}) {
+      const rex::test::DXBCShaderStats stats = TranslateFetch(
+          rex::xenos::FetchOpDimension::k3DOrStacked, unnormalized, register_gradients);
+      REQUIRE(rex::test::CountOpcode(stats, Opcode::kMax) == 1);
+      const size_t index = rex::test::FirstIndexOf(stats, {Opcode::kMax});
+      const auto max = rex::test::InstructionDwords(stats, index);
+      REQUIRE(max.size() == 9);
+      CHECK(max[4] == kAbsolute);
+      CHECK(max[7] == kAbsolute);
+      // Only normalized register gradients are scaled to layers.
+      const Opcode next = register_gradients && !unnormalized ? Opcode::kMul : Opcode::kLT;
+      REQUIRE(index + 1 < stats.sequence.size());
+      CHECK(stats.sequence[index + 1] == u32{std::to_underlying(next)});
+    }
+  }
+}
+
+REX_TEST_CASE("Texture weights keep the resolution scale of unnormalized coordinates in DXBC",
+              "[gpu]") {
+  using rex::gpu::dxbc::Opcode;
+  XenosOwner settings;
+  rex::gpu::DXBCShaderTranslator translator(settings, rex::gpu::DXBCOptions{},
+                                            rex::gpu::GraphicsProvider::GPUVendorID::kNvidia, true,
+                                            false, false, true, 3, 2);
+  const std::vector<u32> ucode =
+      rex::test::BuildTextureFetchUcode(rex::xenos::ucode::FetchOpcode::kGetTextureWeights,
+                                        rex::xenos::FetchOpDimension::k2D, true, false);
+  rex::gpu::DXBCShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
+                              std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, "");
+  rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(
+      translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
+  REQUIRE(translator.TranslateAnalyzedShader(*translation));
+  const rex::test::DXBCShaderStats stats =
+      rex::test::WalkDXBCShader(translation->GetTranslatedBinary());
+  REQUIRE(stats.found);
+  // The offset is added to the register that holds the scaled coordinates, then frc.
+  const size_t frc = rex::test::FirstIndexOf(stats, {Opcode::kFrc});
+  REQUIRE(frc < stats.sequence.size());
+  REQUIRE(frc != 0);
+  REQUIRE(stats.sequence[frc - 1] == u32{std::to_underlying(Opcode::kAdd)});
+  const auto add = rex::test::InstructionDwords(stats, frc - 1);
+  REQUIRE(add.size() > 4);
+  CHECK(add[4] == add[2]);
 }
