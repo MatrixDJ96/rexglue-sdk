@@ -68,6 +68,7 @@ add_executable(
   gpu/gpu_timestamp_ring_test.cpp
   gpu/descriptor_set_bind_merge_test.cpp
   gpu/index_buffer_binding_test.cpp
+  gpu/edram_dump_dispatch_test.cpp
   gpu/vulkan_texture_descriptor_reuse_test.cpp
   gpu/vulkan_constant_buffer_binding_test.cpp
   gpu/vulkan_shared_memory_descriptor_test.cpp

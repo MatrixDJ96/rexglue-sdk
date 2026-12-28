@@ -93,6 +93,10 @@ class VulkanSettings : public SettingOwner {
               "Bind guest memory as the index buffer once, at offset 0, and select the indices of "
               "each draw with firstIndex, instead of binding it again at their address for every "
               "indexed draw");
+  REX_SETTING(bool, batch_edram_dumps, false,
+              "When render targets are written to the EDRAM buffer for a resolve, dump whole rows "
+              "of tiles with one compute dispatch instead of up to three, and set the EDRAM and "
+              "source descriptor sets and the first push constants with one call each");
   REX_SETTING(bool, skip_unused_index_address, true,
               "Don't upload the system constants again when only the index buffer address changed "
               "and the vertex shader doesn't read it");
