@@ -8,6 +8,7 @@
 #include "rex_test.h"
 
 #include <array>
+#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -33,4 +34,31 @@ TEST_CASE("CopyChangedRegisters reports the span of registers that changed", "[g
   source[5] = 0;
   CHECK(rex::gpu::CopyChangedRegisters(registers.data(), source.data(), 5) == std::nullopt);
   CHECK(registers[5] == 6);
+}
+
+TEST_CASE("CopyChangedRegisters compares the bits of floats", "[gpu]") {
+  using rex::u32;
+  // Zero and a NaN with a payload.
+  std::array<u32, 2> registers = {0x00000000, 0x7FC12345};
+  std::array<u32, 2> source = {rex::byte_swap(registers[0]), rex::byte_swap(registers[1])};
+  CHECK_FALSE(rex::gpu::CopyChangedRegisters(registers.data(), source.data(), 2).has_value());
+
+  // Negative zero and a NaN with another payload.
+  using Changed = std::optional<std::pair<u32, u32>>;
+  source = {rex::byte_swap(u32{0x80000000}), rex::byte_swap(u32{0x7FC00001})};
+  CHECK(rex::gpu::CopyChangedRegisters(registers.data(), source.data(), 2) == Changed({0, 1}));
+  CHECK(registers == std::array<u32, 2>{0x80000000, 0x7FC00001});
+}
+
+TEST_CASE("CopyChangedRegisters reads an unaligned source", "[gpu]") {
+  using rex::u32;
+  const std::array<u32, 2> source = {rex::byte_swap(u32{0x11223344}),
+                                     rex::byte_swap(u32{0x55667788})};
+  alignas(u32) std::array<unsigned char, 12> ring = {};
+  std::memcpy(ring.data() + 1, source.data(), sizeof(source));
+  std::array<u32, 2> registers = {};
+  CHECK(rex::gpu::CopyChangedRegisters(registers.data(),
+                                       reinterpret_cast<const u32*>(ring.data() + 1), 2)
+            .has_value());
+  CHECK(registers == std::array<u32, 2>{0x11223344, 0x55667788});
 }

@@ -343,6 +343,7 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 | `gpu.vulkan.shared_memory_upload_first` | `bool` | `false` | requires restart | Upload shared memory pages not yet accessed by the GPU in the current submission at its beginning, instead of interrupting the render pass. |
 | `gpu.vulkan.reuse_texture_descriptor_sets` | `bool` | `true` |  | Reuse a texture descriptor set written earlier in the submission when a draw needs identical contents. When off, only the set of the previous draw is reused. |
 | `gpu.vulkan.merge_descriptor_set_binds` | `bool` | `false` |  | When a draw needs new constants and pixel shader textures but the same vertex shader textures, bind its descriptor sets with one call instead of two. An empty set stands in for absent vertex shader textures. |
+| `gpu.vulkan.skip_unchanged_constants` | `bool` | `false` |  | Keep the float and bool/loop constant buffers when a bulk write of constant registers only repeats the values they already hold, instead of uploading the buffers again for the next draw. |
 | `gpu.vulkan.skip_unused_index_address` | `bool` | `true` |  | Keep the system constant buffer when only the address of the index buffer changed and the vertex shader of the draw does not read it. |
 | `gpu.vulkan.cube_map_edge_filtering_off` | `bool` | `false` |  | Sample cube maps without filtering across the edges of faces. |
 | `gpu.vulkan.log_debug_messages` | `bool` | `true` |  | Log Vulkan debug messages. |

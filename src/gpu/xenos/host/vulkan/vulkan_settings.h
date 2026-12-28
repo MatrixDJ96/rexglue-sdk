@@ -85,6 +85,10 @@ class VulkanSettings : public SettingOwner {
       "When a draw needs new constants and pixel shader textures but the same vertex shader "
       "textures, bind its descriptor sets with one call instead of two (an empty set stands "
       "in for absent vertex shader textures)");
+  REX_SETTING(bool, skip_unchanged_constants, false,
+              "Keep the float and bool/loop constant buffers when a bulk write of constant "
+              "registers only repeats the values they already hold, instead of uploading the "
+              "buffers again for the next draw");
   REX_SETTING(bool, skip_unused_index_address, true,
               "Don't upload the system constants again when only the index buffer address changed "
               "and the vertex shader doesn't read it");

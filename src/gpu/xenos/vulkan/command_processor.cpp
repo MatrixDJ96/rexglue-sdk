@@ -2170,10 +2170,24 @@ void VulkanCommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u
     return (usage_map[last_word] & last_mask) != 0;
   };
 
+  // Writes the registers and returns whether the constant buffers of the mask may need another
+  // upload. One that is up to date doesn't when every register keeps its value.
+  auto copy_constants = [&](u32 constant_buffers) -> bool {
+    u32* registers = register_file_->values + start_index;
+    if (!(current_constant_buffers_up_to_date_ & constant_buffers) ||
+        !GetVulkanSettings().skip_unchanged_constants.Get()) {
+      memory::copy_and_swap(registers, base, num_registers);
+      return true;
+    }
+    return CopyChangedRegisters(registers, base, num_registers).has_value();
+  };
+
   if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
       end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
-    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-    if (frame_open_) {
+    constexpr u32 kFloatConstantBuffers =
+        (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatVertex) |
+        (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
+    if (copy_constants(kFloatConstantBuffers) && frame_open_) {
       u32 first_float_constant =
           (start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
       u32 last_float_constant =
@@ -2201,9 +2215,11 @@ void VulkanCommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u
 
   if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
       end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
-    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferBoolLoop);
+    constexpr u32 kBoolLoopConstantBuffer = UINT32_C(1)
+                                            << SPIRVShaderTranslator::kConstantBufferBoolLoop;
+    if (copy_constants(kBoolLoopConstantBuffer)) {
+      current_constant_buffers_up_to_date_ &= ~kBoolLoopConstantBuffer;
+    }
     return;
   }
 
