@@ -35,6 +35,7 @@
 #include "gpu/xenos/occlusion_query_ring.h"
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+#include "gpu/xenos/vulkan/index_buffer_binding.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/primitive_processor.h"
@@ -936,6 +937,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkPipeline current_guest_graphics_pipeline_;
   VkPipeline current_external_graphics_pipeline_;
   VkPipeline current_external_compute_pipeline_;
+
+  /** The guest memory index buffer binding of the open submission's command buffer. */
+  SharedIndexBufferBinding<VkBuffer> bound_index_buffer_;
 
   const PipelineLayout* current_guest_graphics_pipeline_layout_;
   /** Page and size of each constant buffer, the offsets are in constant_bindings_. */

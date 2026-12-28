@@ -89,6 +89,10 @@ class VulkanSettings : public SettingOwner {
               "Keep the float and bool/loop constant buffers when a bulk write of constant "
               "registers only repeats the values they already hold, instead of uploading the "
               "buffers again for the next draw");
+  REX_SETTING(bool, reuse_index_buffer_binding, false,
+              "Bind guest memory as the index buffer once, at offset 0, and select the indices of "
+              "each draw with firstIndex, instead of binding it again at their address for every "
+              "indexed draw");
   REX_SETTING(bool, skip_unused_index_address, true,
               "Don't upload the system constants again when only the index buffer address changed "
               "and the vertex shader doesn't read it");

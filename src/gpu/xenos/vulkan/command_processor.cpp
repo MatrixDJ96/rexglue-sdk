@@ -4146,6 +4146,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
   } else {
     std::pair<VkBuffer, VkDeviceSize> index_buffer;
+    bool index_buffer_is_guest_memory = false;
     switch (primitive_processing_result.index_buffer_type) {
       case PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA:
         if (guest_dma_index_scratch_buffer.GetBuffer() != VK_NULL_HANDLE) {
@@ -4154,6 +4155,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         } else {
           index_buffer.first = shared_memory_->GetBuffer();
           index_buffer.second = primitive_processing_result.guest_index_base;
+          index_buffer_is_guest_memory = true;
         }
         break;
       case PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted:
@@ -4169,15 +4171,23 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         REX_UNHANDLED_CASE(primitive_processing_result.index_buffer_type);
         return draw_fail("unexpected_index_buffer_type");
     }
-    deferred_command_buffer_.CmdVkBindIndexBuffer(
-        index_buffer.first, index_buffer.second,
-        primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16
-            ? VK_INDEX_TYPE_UINT16
-            : VK_INDEX_TYPE_UINT32);
+    const bool index_16bit =
+        primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16;
+    // No other code binds an index buffer in the deferred command buffer.
+    const IndexBufferBindPlan index_bind = PlanIndexBufferBind(
+        bound_index_buffer_,
+        index_buffer_is_guest_memory && GetVulkanSettings().reuse_index_buffer_binding.Get(),
+        index_buffer.first, index_16bit ? 2u : 4u, index_buffer.second,
+        primitive_processing_result.host_draw_vertex_count, SharedMemory::kBufferSize);
+    if (index_bind.bind) {
+      deferred_command_buffer_.CmdVkBindIndexBuffer(
+          index_buffer.first, index_bind.offset,
+          index_16bit ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+    }
     REX_PERF_INC("draw_calls");
     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
     deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
-                                              0, 0, 0);
+                                              index_bind.first_index, 0, 0);
   }
 
   if (!memexport_ranges_.empty()) {
@@ -5227,6 +5237,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     current_external_compute_pipeline_ = VK_NULL_HANDLE;
     current_guest_graphics_pipeline_layout_ = nullptr;
     current_graphics_descriptor_sets_bound_up_to_date_ = 0;
+    bound_index_buffer_ = {};
     // Kept sets may reference objects freed once their submission completes.
     current_graphics_descriptor_set_values_up_to_date_ &=
         ~((UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex) |
