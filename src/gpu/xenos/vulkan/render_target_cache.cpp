@@ -1184,8 +1184,8 @@ std::optional<VulkanRenderTargetCache::DirectResolve> VulkanRenderTargetCache::P
                                       direct_resolve.height > kDirectConvertImageSize)) {
     return std::nullopt;
   }
-  if (!texture_cache.PrepareDirectResolve(resolve_info, direct_resolve.width, direct_resolve.height,
-                                          direct_resolve.only_dependents) ||
+  if (!texture_cache.PrepareDirectResolve(resolve_info, direct_resolve.width,
+                                          direct_resolve.height) ||
       (direct_resolve.is_converted &&
        !EnsureDirectConvert(is_depth, msaa_samples != xenos::MSAASamples::k1X))) {
     return std::nullopt;
@@ -1457,9 +1457,10 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   const std::optional<DirectResolve> direct_resolve =
       PrepareDirectResolve(resolve_info, texture_cache);
   const i32 skip_memory = command_processor_.GetXenosSettings().resolve_direct_skip_memory.Get();
-  const bool write_memory = resolve_info.copy_dest_extent_length &&
-                            (!direct_resolve || memory_copy_required || !skip_memory ||
-                             (skip_memory == 1 && !direct_resolve->only_dependents));
+  const bool write_memory =
+      resolve_info.copy_dest_extent_length &&
+      (!direct_resolve || memory_copy_required || !skip_memory ||
+       (skip_memory == 1 && !texture_cache.AreDirectResolveTargetsOnlyDependents(resolve_info)));
 
   bool copied = false;
   if (write_memory) {

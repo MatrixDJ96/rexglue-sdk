@@ -613,11 +613,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     bool is_converted = false;
     /** Host samples to average, the second is < 0 for one sample. */
     i32 samples[2] = {0, -1};
-    /**
-     * No other texture currently holds data loaded from the destination memory, so the copy to
-     * memory may be skipped.
-     */
-    bool only_dependents = false;
   };
   /**
    * Selects the textures of a resolve in the texture cache when it can be copied to them.

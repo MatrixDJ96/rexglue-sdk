@@ -98,12 +98,14 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * several formats within a frame) that the resolve of a width x height
    * rectangle can be written to directly. False if there are none. They stay
    * collected until FinishDirectResolve.
-   *
-   * @param only_dependents_out No other texture currently holds data loaded from
-   *                            the destination memory, so the copy to memory may be skipped.
    */
-  bool PrepareDirectResolve(const draw_state::ResolveRequest& resolve_info, u32 width, u32 height,
-                            bool& only_dependents_out);
+  bool PrepareDirectResolve(const draw_state::ResolveRequest& resolve_info, u32 width, u32 height);
+  /**
+   * Whether no texture but the prepared ones currently holds data loaded from the destination
+   * memory, so the copy to memory may be skipped. Walks the watches of the destination under the
+   * memory watch lock.
+   */
+  bool AreDirectResolveTargetsOnlyDependents(const draw_state::ResolveRequest& resolve_info);
 
   static u32 GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle);
   /** The host swizzle with red and blue exchanged (see Texture::SetRedBlueExchanged). */

@@ -348,9 +348,10 @@ struct DirectResolveFixture : Fixture {
   /** Resolves to the textures found, and to memory unless skip_memory is set. */
   bool Run(const rex::gpu::draw_state::ResolveRequest& resolve, rex::u32 height,
            bool skip_memory = false) {
-    if (!cache.PrepareDirectResolve(resolve, 64, height, only_targets)) {
+    if (!cache.PrepareDirectResolve(resolve, 64, height)) {
       return false;
     }
+    only_targets = cache.AreDirectResolveTargetsOnlyDependents(resolve);
     targets = cache.GetDirectResolveTargets();
     if (!skip_memory) {
       cache.MarkRangeAsResolved(resolve.copy_dest_extent_start, resolve.copy_dest_extent_length);

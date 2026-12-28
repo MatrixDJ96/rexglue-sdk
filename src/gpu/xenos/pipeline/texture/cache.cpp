@@ -391,9 +391,8 @@ void TextureCache::RemoveDirectResolveCandidate(const Texture& texture) {
 }
 
 bool TextureCache::PrepareDirectResolve(const draw_state::ResolveRequest& resolve_info, u32 width,
-                                        u32 height, bool& only_dependents_out) {
+                                        u32 height) {
   direct_resolve_targets_.clear();
-  only_dependents_out = false;
   if (IsDrawResolutionScaled() || !width || !height) {
     return false;
   }
@@ -488,9 +487,11 @@ bool TextureCache::PrepareDirectResolve(const draw_state::ResolveRequest& resolv
     }
     direct_resolve_targets_.push_back(target);
   }
-  if (direct_resolve_targets_.empty()) {
-    return false;
-  }
+  return !direct_resolve_targets_.empty();
+}
+
+bool TextureCache::AreDirectResolveTargetsOnlyDependents(
+    const draw_state::ResolveRequest& resolve_info) {
   // Anything else holding data loaded from this memory needs the memory
   // written (which makes it reload).
   bool only_dependents =
@@ -503,8 +504,7 @@ bool TextureCache::PrepareDirectResolve(const draw_state::ResolveRequest& resolv
     }
     only_dependents &= is_target;
   }
-  only_dependents_out = only_dependents;
-  return true;
+  return only_dependents;
 }
 
 void TextureCache::FinishDirectResolve(const draw_state::ResolveRequest& resolve_info,
