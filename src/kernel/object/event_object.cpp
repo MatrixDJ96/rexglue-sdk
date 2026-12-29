@@ -50,7 +50,10 @@ void EventObject::Query(u32* out_type, u32* out_state) {
     auto result = rex::platform::Wait(host, false, std::chrono::milliseconds(0));
     if (result == rex::platform::WaitResult::kSuccess) {
       *out_state = 1;
-      host->Set();
+      // The wait left a notification event set, and a Set here could undo a concurrent Reset.
+      if (!manual_reset) {
+        host->Set();
+      }
     } else {
       *out_state = 0;
     }

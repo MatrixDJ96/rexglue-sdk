@@ -549,6 +549,83 @@ REX_TEST_CASE("waits: a handle with nothing to wait on counts as signaled", "[ke
   });
 }
 
+REX_TEST_CASE("waits: a wrong count, wait type or array is refused", "[kernel][waits]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handles = c.Alloc(4 * 65);
+    const u32 objects = c.Alloc(4 * 65);
+    const u32 event = c.Alloc(0x10);
+    c.Kernel("KeInitializeEvent", {event, 0, 1});
+    const u32 handle = NewEvent(c, 1);
+    for (u32 n = 0; n < 65; ++n) {
+      c.Store32(handles + 4 * n, handle);
+      c.Store32(objects + 4 * n, event);
+    }
+    const auto wait_nt = [&](u32 count, u32 array, u32 type) {
+      return c.Kernel("NtWaitForMultipleObjectsEx", {count, array, type, 1, 0, Poll(c)});
+    };
+    const auto wait_ke = [&](u32 count, u32 array, u32 type) {
+      return c.Kernel("KeWaitForMultipleObjects", {count, array, type, 0, 1, 0, Poll(c), 0});
+    };
+    constexpr u32 kInvalid = rex::kernel::X_STATUS_INVALID_PARAMETER;
+    for (const u32 type : {0u, 1u}) {
+      CHECK(wait_nt(0, handles, type) == kInvalid);
+      CHECK(wait_ke(0, objects, type) == kInvalid);
+      CHECK(wait_nt(65, handles, type) == kInvalid);
+      CHECK(wait_ke(65, objects, type) == kInvalid);
+      CHECK(wait_nt(1, 0, type) == kInvalid);
+      CHECK(wait_ke(1, 0, type) == kInvalid);
+    }
+    CHECK(wait_nt(1, handles, 2) == kInvalid);
+    CHECK(wait_ke(1, objects, 2) == kInvalid);
+    CHECK(wait_nt(64, handles, 1) == 0);
+    CHECK(wait_ke(64, objects, 1) == 0);
+    c.Kernel("NtClose", {handle});
+  });
+}
+
+REX_TEST_CASE("waits: a wait keeps the order and releases every object", "[kernel][waits][pin]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto& table = c.GetRuntime().GetObjectTable();
+    for (const u32 count : {1u, 2u, 8u, 9u, 64u}) {
+      const u32 array = c.Alloc(4 * count);
+      std::vector<u32> events;
+      for (u32 n = 0; n < count; ++n) {
+        events.push_back(NewEvent(c, 0));
+        c.Store32(array + 4 * n, events.back());
+      }
+      const auto wait = [&] {
+        return c.Kernel("NtWaitForMultipleObjectsEx", {count, array, 1, 1, 0, Poll(c)});
+      };
+      CHECK(wait() == kTimeout);
+      c.Kernel("NtSetEvent", {events.back(), 0});
+      CHECK(wait() == count - 1);
+      c.Store32(array + 4 * (count - 1), 0xF8FFFFF0);
+      CHECK(wait() == rex::kernel::X_STATUS_INVALID_PARAMETER);
+      for (const u32 event : events) {
+        // The only pin left is the one of this lookup.
+        CHECK(table.Get(event).GetKernelObject().pins.GetPins() == 1);
+        c.Kernel("NtClose", {event});
+      }
+    }
+  });
+}
+
+REX_TEST_CASE("waits: a failed host wait is not an abandoned one", "[kernel][waits]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateSemaphore", {handle_ptr, 0, 1, 1}) == 0);
+    const u32 full = c.Load32(handle_ptr);
+    const u32 event = NewEvent(c, 1);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {full, event, 0, 0, Poll(c)}) ==
+          rex::kernel::X_STATUS_UNSUCCESSFUL);
+    c.Kernel("NtClose", {full});
+    c.Kernel("NtClose", {event});
+  });
+}
+
 REX_TEST_CASE("waits: a handle closed during a wait completes the wait", "[kernel][waits][pin]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {

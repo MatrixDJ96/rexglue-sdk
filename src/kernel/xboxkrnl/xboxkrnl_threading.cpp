@@ -17,7 +17,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <vector>
+#include <span>
 
 #include <rex/chrono.h>
 #include <rex/kernel/types/status.h>
@@ -44,6 +44,7 @@
 #include <rex/kernel/types/list.h>
 #include "kernel/argument_check.h"
 #include "kernel/object_lookup.h"
+#include "kernel/thread_wait.h"
 #include "kernel/title_state.h"
 #include "kernel/kernel_pool.h"
 #include "kernel/kernel.h"
@@ -1032,24 +1033,24 @@ u32 NtWaitForSingleObjectEx_entry(u32 object_handle, u32 wait_mode, u32 alertabl
 u32 KeWaitForMultipleObjects_entry(u32 count, MappedU32 objects_ptr, u32 wait_type, u32 wait_reason,
                                    u32 processor_mode, u32 alertable, MappedU64 timeout_ptr,
                                    [[maybe_unused]] MappedVoid wait_block_array_ptr) {
-  REX_ASSERT(wait_type <= 1);
+  if (!objects_ptr || count == 0 || count > kMaxWaitObjects) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   ProfiledWait profiled;
   if (LoadProfiler::IsOn()) {
-    const u32 first = count != 0 ? static_cast<u32>(objects_ptr[0]) : 0;
+    const u32 first = objects_ptr[0];
     profiled.Begin(WaitKind::kKeMultiple, first, DispatcherTypeName(first), count);
   }
 
-  std::vector<ObjectPin> objects;
-  objects.reserve(count);
+  WaitList<ObjectPin> object_list(count);
+  const std::span<ObjectPin> objects = object_list.GetItems();
   for (u32 n = 0; n < count; n++) {
-    ObjectPin object =
+    objects[n] =
         kernel::GetCurrent().GetObjectTable().ResolveObject(static_cast<u32>(objects_ptr[n]), -1);
-    if (!object) {
+    if (!objects[n]) {
       return X_STATUS_INVALID_PARAMETER;
     }
-
-    objects.push_back(std::move(object));
   }
 
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
@@ -1063,23 +1064,24 @@ u32 KeWaitForMultipleObjects_entry(u32 count, MappedU32 objects_ptr, u32 wait_ty
 
 u32 NtWaitForMultipleObjectsEx(u32 count, be_u32* handles, u32 wait_type, u32 wait_mode,
                                u32 alertable, u64* timeout_ptr) {
-  REX_ASSERT(wait_type <= 1);
-
-  if (count > 64) {
+  if (!handles || count == 0 || count > kMaxWaitObjects) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  std::vector<X_HANDLE> object_handles(handles, handles + count);
-  auto objects = kernel::GetCurrent().GetObjectTable().GetEach(object_handles);
-  if (!objects) {
-    return X_STATUS_INVALID_PARAMETER;
+  WaitList<ObjectPin> object_list(count);
+  const std::span<ObjectPin> objects = object_list.GetItems();
+  for (u32 n = 0; n < count; n++) {
+    objects[n] = kernel::GetCurrent().GetObjectTable().Get(static_cast<u32>(handles[n]));
+    if (!objects[n]) {
+      return X_STATUS_INVALID_PARAMETER;
+    }
   }
 
   // A wait for all can't name an object twice, by any handle.
   if (wait_type == 0) {
-    for (size_t i = 0; i < objects->size(); ++i) {
-      for (size_t j = i + 1; j < objects->size(); ++j) {
-        if (&(*objects)[i].GetKernelObject() == &(*objects)[j].GetKernelObject()) {
+    for (size_t i = 0; i < count; ++i) {
+      for (size_t j = i + 1; j < count; ++j) {
+        if (&objects[i].GetKernelObject() == &objects[j].GetKernelObject()) {
           return X_STATUS_INVALID_PARAMETER_MIX;
         }
       }
@@ -1087,7 +1089,7 @@ u32 NtWaitForMultipleObjectsEx(u32 count, be_u32* handles, u32 wait_type, u32 wa
   }
 
   auto result =
-      WaitMultiple(kernel::GetCurrent(), *objects, wait_type, 6, wait_mode, alertable, timeout_ptr);
+      WaitMultiple(kernel::GetCurrent(), objects, wait_type, 6, wait_mode, alertable, timeout_ptr);
   if (alertable && result == X_STATUS_USER_APC) {
     KernelThread::GetCallingThread()->DeliverAPCs();
   }
@@ -1098,7 +1100,7 @@ u32 NtWaitForMultipleObjectsEx_entry(u32 count, MappedU32 handles, u32 wait_type
                                      u32 alertable, MappedU64 timeout_ptr) {
   ProfiledWait profiled;
   if (LoadProfiler::IsOn()) {
-    const u32 first = count != 0 ? static_cast<u32>(handles[0]) : 0;
+    const u32 first = count != 0 && handles ? static_cast<u32>(handles[0]) : 0;
     profiled.Begin(WaitKind::kNtMultiple, first, HandleTypeName(first), count);
   }
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;

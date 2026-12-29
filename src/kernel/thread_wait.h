@@ -11,17 +11,41 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <ranges>
 #include <span>
+#include <vector>
 
 #include <rex/platform/socket.h>
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 
 #include <rex/platform.h>
+#include <rex/utility.h>
 
 namespace rex::kernel {
+
+/**
+ * Holds one element per object of a wait. Up to 8 elements need no allocation.
+ *
+ * @tparam T A default constructible element.
+ */
+template <typename T>
+class WaitList : public rex::NonCopyable {
+ public:
+  explicit WaitList(size_t count)
+      : large_(count > small_.size() ? count : 0),
+        items_(large_.empty() ? std::span<T>(small_).first(count) : std::span<T>(large_)) {}
+
+  std::span<T> GetItems() { return items_; }
+
+ private:
+  std::array<T, 8> small_{};
+  std::vector<T> large_;
+  std::span<T> items_;
+};
 
 /**
  * Serves UI work for a wait on a thread that may call IUISystem::RunSynchronous.

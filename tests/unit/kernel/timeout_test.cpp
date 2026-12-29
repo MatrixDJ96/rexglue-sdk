@@ -11,7 +11,9 @@
 #include "rex_test.h"
 
 #include <chrono>
+#include <limits>
 
+#include <rex/chrono.h>
 #include <rex/kernel/object/object.h>
 
 using namespace std::chrono_literals;
@@ -26,6 +28,20 @@ REX_TEST_CASE("A relative timeout rounds up to a whole millisecond", "[kernel][t
   REQUIRE(rex::kernel::TimeoutFromTicks(-10000) == 1ms);
   REQUIRE(rex::kernel::TimeoutFromTicks(-10001) == 2ms);
   REQUIRE(rex::kernel::TimeoutFromTicks(-1000000) == 100ms);
+}
+
+REX_TEST_CASE("An absolute timeout ends at its system time", "[kernel][timeout]") {
+  const i64 now = static_cast<i64>(rex::Clock::QueryGuestSystemTime());
+  REQUIRE(rex::kernel::TimeoutFromTicks(1) == 0ms);
+  REQUIRE(rex::kernel::TimeoutFromTicks(now) == 0ms);
+  const auto timeout = rex::kernel::TimeoutFromTicks(now + i64{600} * 10000000);
+  REQUIRE(timeout > 0ms);
+  REQUIRE(timeout <= 600s);
+}
+
+REX_TEST_CASE("The longest timeouts stay finite", "[kernel][timeout]") {
+  REQUIRE(rex::kernel::TimeoutFromTicks(std::numeric_limits<i64>::min()) == 0xFFFFFFFEms);
+  REQUIRE(rex::kernel::TimeoutFromTicks(std::numeric_limits<i64>::max()) == 0xFFFFFFFEms);
 }
 
 REX_TEST_CASE("A delay interval keeps its precision below a millisecond", "[kernel][timeout]") {

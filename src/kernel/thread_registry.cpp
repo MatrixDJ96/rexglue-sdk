@@ -66,7 +66,6 @@ X_STATUS ThreadRegistry::WaitGuestObject(X_HANDLE handle, u32 wait_reason, u32 p
 X_STATUS ThreadRegistry::WaitGuestObjects(std::span<const X_HANDLE> handles, u32 wait_type,
                                           u32 wait_reason, u32 processor_mode, u32 alertable,
                                           u64* opt_timeout) {
-  REX_ASSERT(wait_type <= 1);
   std::optional<std::vector<ObjectPin>> objects = table_.GetEach(handles);
   if (!objects) {
     return X_STATUS_INVALID_PARAMETER;

@@ -538,7 +538,7 @@ u32 NetDll_WSAGetOverlappedResult_entry([[maybe_unused]] u32 caller,
 
 u32 NetDll_WSAWaitForMultipleEvents_entry(u32 num_events, MappedU32 events, u32 wait_all,
                                           u32 timeout, u32 alertable) {
-  if (num_events > 64) {
+  if (!events || num_events > 64) {
     // ERROR_INVALID_PARAMETER
     CurrentThread().SetLastError(87);
     return ~0u;

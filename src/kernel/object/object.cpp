@@ -18,7 +18,6 @@
 #include <mutex>
 #include <type_traits>
 #include <variant>
-#include <vector>
 
 #include <rex/assert.h>
 #include <rex/chrono.h>
@@ -40,6 +39,9 @@
 namespace rex::kernel {
 
 namespace {
+
+constexpr u64 kTicksPerMs = 10000;
+constexpr u64 kLongestMs = 0xFFFFFFFE;
 
 struct WaitTarget {
   ThreadPin thread;
@@ -118,9 +120,13 @@ bool IsCallback(rex::platform::WaitResult result) {
 }
 
 std::chrono::milliseconds TimeoutOf(u64* opt_timeout) {
-  return opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(static_cast<u32>(
-                           TimeoutFromTicks(static_cast<i64>(*opt_timeout)).count())))
-                     : std::chrono::milliseconds::max();
+  if (!opt_timeout) {
+    return std::chrono::milliseconds::max();
+  }
+  const u32 scaled = Clock::ScaleGuestDurationMillis(
+      static_cast<u32>(TimeoutFromTicks(static_cast<i64>(*opt_timeout)).count()));
+  // The scaling can reach INFINITE, which Windows takes for a wait without a timeout.
+  return std::chrono::milliseconds(std::min<u64>(scaled, kLongestMs));
 }
 
 X_STATUS MapResult(rex::platform::WaitResult result) {
@@ -132,6 +138,8 @@ X_STATUS MapResult(rex::platform::WaitResult result) {
     case rex::platform::WaitResult::kTimeout:
       rex::platform::MaybeYield();
       return X_STATUS_TIMEOUT;
+    case rex::platform::WaitResult::kFailed:
+      return X_STATUS_UNSUCCESSFUL;
     default:
       return X_STATUS_ABANDONED_WAIT_0;
   }
@@ -154,9 +162,6 @@ rex::platform::WaitResult WaitHostSockets(std::span<const rex::platform::SocketW
 }
 
 namespace {
-
-constexpr u64 kTicksPerMs = 10000;
-constexpr u64 kLongestMs = 0xFFFFFFFE;
 
 u64 RemainingTicks(i64 timeout_ticks) {
   if (timeout_ticks < 0) {
@@ -298,20 +303,24 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
 X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects, u32 wait_type,
                       [[maybe_unused]] u32 wait_reason, [[maybe_unused]] u32 processor_mode,
                       u32 alertable, u64* opt_timeout) {
-  std::vector<WaitTarget> targets;
-  targets.reserve(objects.size());
-  std::vector<rex::platform::WaitHandle*> wait_handles;
-  wait_handles.reserve(objects.size());
-  size_t idle_index = objects.size();
-  for (const ObjectPin& object : objects) {
-    WaitTarget target = TargetOf(runtime, object);
-    if (!target.handle) {
-      idle_index = std::min(idle_index, targets.size());
-    } else if (wait_type ? idle_index == objects.size() : true) {
-      wait_handles.push_back(target.handle);
-    }
-    targets.push_back(std::move(target));
+  if (objects.empty() || objects.size() > kMaxWaitObjects || wait_type > 1) {
+    return X_STATUS_INVALID_PARAMETER;
   }
+  WaitList<WaitTarget> target_list(objects.size());
+  const std::span<WaitTarget> targets = target_list.GetItems();
+  WaitList<rex::platform::WaitHandle*> handle_list(objects.size());
+  std::span<rex::platform::WaitHandle*> wait_handles = handle_list.GetItems();
+  size_t handle_count = 0;
+  size_t idle_index = objects.size();
+  for (size_t i = 0; i < objects.size(); ++i) {
+    targets[i] = TargetOf(runtime, objects[i]);
+    if (!targets[i].handle) {
+      idle_index = std::min(idle_index, i);
+    } else if (wait_type ? idle_index == objects.size() : true) {
+      wait_handles[handle_count++] = targets[i].handle;
+    }
+  }
+  wait_handles = wait_handles.first(handle_count);
   if (!wait_type && wait_handles.empty()) {
     return X_STATUS_SUCCESS;
   }
@@ -379,6 +388,8 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
     case rex::platform::WaitResult::kTimeout:
       rex::platform::MaybeYield();
       return X_STATUS_TIMEOUT;
+    case rex::platform::WaitResult::kFailed:
+      return X_STATUS_UNSUCCESSFUL;
     default:
       for (WaitTarget& target : targets) {
         if (target.mutant) {

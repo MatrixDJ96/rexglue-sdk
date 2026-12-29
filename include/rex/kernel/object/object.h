@@ -100,19 +100,24 @@ class ObjectPin;
  * @param object A pin on the object, which is not empty.
  * @param alertable Nonzero when a user APC ends the wait.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
- * @return X_STATUS_SUCCESS, X_STATUS_USER_APC, X_STATUS_TIMEOUT, or X_STATUS_ABANDONED_WAIT_0.
+ * @return X_STATUS_SUCCESS, X_STATUS_USER_APC, X_STATUS_TIMEOUT, X_STATUS_ABANDONED_WAIT_0, or
+ * X_STATUS_UNSUCCESSFUL when the host wait fails.
  */
 REX_KERNEL_API X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, u32 wait_reason,
                              u32 processor_mode, u32 alertable, u64* opt_timeout);
 
+/** The most objects one wait takes. */
+inline constexpr u32 kMaxWaitObjects = 64;
+
 /**
  * Waits on several pinned objects.
  *
- * @param objects Pins on the objects, none of them empty.
- * @param wait_type Nonzero to wait for any object, 0 to wait for all.
+ * @param objects Pins on 1 to kMaxWaitObjects objects, none of them empty.
+ * @param wait_type 1 to wait for any object, 0 to wait for all.
  * @param alertable Nonzero when a user APC ends the wait.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
- * @return The index of the signaled object for a wait on any, or the status Wait returns.
+ * @return The index of the signaled object for a wait on any, the status Wait returns, or
+ * X_STATUS_INVALID_PARAMETER for a wrong count or wait type.
  */
 REX_KERNEL_API X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
                                      u32 wait_type, u32 wait_reason, u32 processor_mode,

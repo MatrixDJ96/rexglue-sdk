@@ -24,6 +24,7 @@
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/thread_state.h>
+#include <rex/kernel/object/event_object.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/sync.h>
 #include <rex/platform/thread.h>
@@ -342,6 +343,39 @@ REX_TEST_CASE("events: KeInitializeEvent on an initialized event reuses its obje
     CHECK(c.Load32(event + 0xC) == event + 8);
     CHECK(WaitObject(c, event, 0) == kTimeout);
   });
+}
+
+REX_TEST_CASE("events: a query of a notification event doesn't undo a reset", "[kernel][events]") {
+  rex::kernel::EventObject event(true, false);
+  std::atomic<bool> done{false};
+  std::thread reader([&] {
+    while (!done) {
+      u32 state = 0;
+      event.Query(nullptr, &state);
+    }
+  });
+  int undone = 0;
+  for (int i = 0; i < 20000; ++i) {
+    undone += event.Set();
+    event.Reset();
+  }
+  done = true;
+  reader.join();
+  CHECK(undone == 0);
+}
+
+REX_TEST_CASE("events: a query keeps the signal of both event types", "[kernel][events]") {
+  for (const bool manual_reset : {true, false}) {
+    rex::kernel::EventObject event(manual_reset, true);
+    u32 type = 0xCD;
+    u32 state = 0;
+    event.Query(&type, &state);
+    CHECK(type == (manual_reset ? 0u : 1u));
+    CHECK(state == 1);
+    CHECK(event.Reset() == 1);
+    event.Query(&type, &state);
+    CHECK(state == 0);
+  }
 }
 
 namespace {

@@ -95,8 +95,8 @@ class IObjectWaiter {
    * @param handle The handle, pseudo handles are translated.
    * @param alertable Nonzero when a user APC ends the wait.
    * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
-   * @return X_STATUS_SUCCESS, X_STATUS_USER_APC, X_STATUS_TIMEOUT, X_STATUS_ABANDONED_WAIT_0, or
-   * X_STATUS_INVALID_HANDLE.
+   * @return X_STATUS_SUCCESS, X_STATUS_USER_APC, X_STATUS_TIMEOUT, X_STATUS_ABANDONED_WAIT_0,
+   * X_STATUS_UNSUCCESSFUL when the host wait fails, or X_STATUS_INVALID_HANDLE.
    */
   virtual X_STATUS WaitGuestObject(X_HANDLE handle, u32 wait_reason, u32 processor_mode,
                                    u32 alertable, u64* opt_timeout) = 0;
@@ -109,7 +109,8 @@ class IObjectWaiter {
    * @param wait_type 0 to wait for any object, 1 to wait for all of them.
    * @param alertable Nonzero when a user APC ends the wait.
    * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
-   * @return The status of the wait, or X_STATUS_INVALID_PARAMETER when a handle names no object.
+   * @return The status of the wait, or X_STATUS_INVALID_PARAMETER when a handle names no object or
+   * the count or the wait type is wrong.
    */
   virtual X_STATUS WaitGuestObjects(std::span<const X_HANDLE> handles, u32 wait_type,
                                     u32 wait_reason, u32 processor_mode, u32 alertable,
