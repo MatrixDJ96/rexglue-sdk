@@ -1858,6 +1858,11 @@ void VulkanCommandProcessor::ShutdownContext() {
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
 
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyQueryPool, device, gpu_time_query_pool_);
+  gpu_time_slots_.clear();
+  gpu_time_pending_.clear();
+  gpu_time_slot_used_ = false;
+
   DestroyScratchBuffer();
 
   for (auto& readback_pair : readback_buffers_) {
@@ -2280,6 +2285,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
                                        u32 frontbuffer_height) {
   REX_PROFILE_SCOPE("gpu");
   REX_FRAME_ZONE(kSwap);
+  SetGPUTimeCategory(GPUTimeCategory::kOther);
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -3599,6 +3605,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
   REX_PROFILE_SCOPE("gpu");
   REX_FRAME_ZONE(kDraw);
+  SetGPUTimeCategory(GPUTimeCategory::kDraw);
 
   const xenos::RegisterFile& regs = *register_file_;
   (void)index_buffer_info;
@@ -3751,8 +3758,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     const auto clear =
         fable2::GetClearThrough4xView(regs, physical_memory_, *vertex_shader, pixel_shader,
                                       normalized_depth_control, clear_color_mask);
-    return clear && BeginSubmission(true) &&
-           render_target_cache_->TryForwardClearThrough4xView(*clear);
+    if (!clear || !BeginSubmission(true)) {
+      return false;
+    }
+    SetGPUTimeCategory(GPUTimeCategory::kRenderTarget);
+    if (render_target_cache_->TryForwardClearThrough4xView(*clear)) {
+      return true;
+    }
+    SetGPUTimeCategory(GPUTimeCategory::kDraw);
+    return false;
   };
   // Decided before the draw is set up (edram_merge_tiles_early), so a dropped draw costs no
   // primitive processing, shader translation, texture or sampler work; otherwise just before the
@@ -3886,6 +3900,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
   {
     REX_FRAME_ZONE_DETAIL(kDrawTextures);
+    SetGPUTimeCategory(GPUTimeCategory::kTextureLoad);
     texture_cache_->RequestTextures(used_texture_mask);
   }
 
@@ -3893,11 +3908,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   render_target_cache_->SetPixelShader(pixel_shader);
   {
     REX_FRAME_ZONE_DETAIL(kDrawRenderTargets);
+    SetGPUTimeCategory(GPUTimeCategory::kRenderTarget);
     if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                       normalized_color_mask, *vertex_shader)) {
       return draw_fail("render_target_update");
     }
   }
+
+  SetGPUTimeCategory(GPUTimeCategory::kDraw);
 
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
@@ -3916,9 +3934,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // the pass, so wait for the real pipeline instead. Only the first use of a pipeline can stall, as
   // without async compilation.
   if (GetXenosSettings().async_pipeline_wait.Get()) {
-    pipeline_cache_->WaitForPipeline(
-        pipeline_handle,
-        std::chrono::milliseconds(GetXenosSettings().async_pipeline_wait_timeout_ms.Get()));
+    const auto wait_start = guest_frame_log_.GetSyncStart();
+    if (pipeline_cache_->WaitForPipeline(
+            pipeline_handle,
+            std::chrono::milliseconds(GetXenosSettings().async_pipeline_wait_timeout_ms.Get()))) {
+      guest_frame_log_.NoteSync(GPUSyncKind::kPipelineWait, wait_start);
+    }
   }
   bool pipeline_is_placeholder = false;
   // Reload the handle state to see creation that finished or failed since configuration.
@@ -4136,6 +4157,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
 
   const bool begin_occlusion_query = PrepareOcclusionQuery();
 
+  SetGPUTimeCategory(primitive_processing_result.IsTessellated() ? GPUTimeCategory::kTessellation
+                     : memexport_writes_possible                 ? GPUTimeCategory::kMemexport
+                                                                 : GPUTimeCategory::kDraw);
+
   // Barriers submit after all commands that may dispatch or copy, then the render pass resumes.
   SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       render_target_cache_->GetLastUpdateRenderPass(),
@@ -4263,7 +4288,10 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) 
                           VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                           VK_ACCESS_HOST_READ_BIT);
 
-  if (!AwaitAllQueueOperationsCompletion()) {
+  const auto wait_start = guest_frame_log_.GetSyncStart();
+  const bool awaited = AwaitAllQueueOperationsCompletion();
+  guest_frame_log_.NoteSync(GPUSyncKind::kMemexportReadback, wait_start);
+  if (!awaited) {
     REXGPU_ERROR("Failed to await completion of Vulkan memexport readback");
     dfn.vkDestroyBuffer(device, readback_buffer, nullptr);
     dfn.vkFreeMemory(device, readback_memory, nullptr);
@@ -4426,7 +4454,9 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
     // to the current draw, so the data the guest reads is always one memexport draw old, whether or
     // not the GPU has caught up. A copy recorded in the still-open submission is left to the full
     // path below, as without this setting, so the open submission is never ended here.
+    const auto wait_start = guest_frame_log_.GetSyncStart();
     CheckSubmissionFenceAndDeviceLoss(readback.submission_written[read_index]);
+    guest_frame_log_.NoteSync(GPUSyncKind::kMemexportReadback, wait_start);
   }
   bool previous_slot_ready =
       previous_slot_written && readback.submission_written[read_index] <= submission_completed_;
@@ -4460,6 +4490,7 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
 bool VulkanCommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
   REX_FRAME_ZONE(kCopy);
+  SetGPUTimeCategory(GPUTimeCategory::kResolve);
 
   if (!BeginSubmission(true)) {
     return false;
@@ -4746,7 +4777,9 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
     // Async submission can leave the previous copy in flight.
     const u64 read_submission = readback.submission_written[read_index];
     if (read_submission > submission_completed_) {
+      const auto wait_start = guest_frame_log_.GetSyncStart();
       CheckSubmissionFenceAndDeviceLoss(read_submission);
+      guest_frame_log_.NoteSync(GPUSyncKind::kResolveReadback, wait_start);
       if (read_submission > submission_completed_) {
         return true;
       }
@@ -4827,6 +4860,57 @@ void VulkanCommandProcessor::ShutdownOcclusionQueryResources() {
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   gpu::vulkan::objects::DestroyAndNullHandle(vulkan_device->GetFunctions().vkDestroyQueryPool,
                                              vulkan_device->GetDevice(), occlusion_query_pool_);
+}
+
+void VulkanCommandProcessor::BeginGPUTimeBreakdown() {
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  if (gpu_time_slots_.empty()) {
+    gpu_time_slots_.resize(kGPUTimeSlotCount);
+    for (u32 i = 0; i < kGPUTimeSlotCount; ++i) {
+      gpu_time_slots_[i].first_query = i * GPUTimestampSlot::kQueryCount;
+    }
+    VkQueryPoolCreateInfo pool_info = {};
+    pool_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    pool_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    pool_info.queryCount = kGPUTimeSlotCount * GPUTimestampSlot::kQueryCount;
+    if (!vulkan_device->GetQueueFamilies()[vulkan_device->GetQueueFamilyGraphicsCompute()]
+             .timestamp_valid_bits ||
+        vulkan_device->GetFunctions().vkCreateQueryPool(
+            vulkan_device->GetDevice(), &pool_info, nullptr, &gpu_time_query_pool_) != VK_SUCCESS) {
+      gpu_time_query_pool_ = VK_NULL_HANDLE;
+      REXGPU_WARN("gpu.xenos.log_guest_fps: no Vulkan timestamps, the GPU time is left out");
+    }
+  }
+  // The slots are used in order, so with one free it is the next.
+  if (gpu_time_query_pool_ != VK_NULL_HANDLE && gpu_time_pending_.size() < kGPUTimeSlotCount) {
+    gpu_time_slot_used_ = true;
+    deferred_command_buffer_.BeginTimestamps(gpu_time_query_pool_,
+                                             gpu_time_slots_[gpu_time_slot_next_]);
+  }
+}
+
+void VulkanCommandProcessor::CollectGPUTimeBreakdown() {
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  while (!gpu_time_pending_.empty() && gpu_time_pending_.front().first <= submission_completed_) {
+    const GPUTimestampSlot& slot = gpu_time_slots_[gpu_time_pending_.front().second];
+    gpu_time_pending_.pop_front();
+    std::array<u64, GPUTimestampSlot::kQueryCount> ticks;
+    if (vulkan_device->GetFunctions().vkGetQueryPoolResults(
+            vulkan_device->GetDevice(), gpu_time_query_pool_, slot.first_query, slot.count,
+            sizeof(u64) * slot.count, ticks.data(), sizeof(u64),
+            VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+      gpu_time_breakdown_.Add(
+          slot, ticks.data(),
+          vulkan_device->GetQueueFamilies()[vulkan_device->GetQueueFamilyGraphicsCompute()]
+              .timestamp_valid_bits,
+          vulkan_device->GetProperties().timestampPeriod);
+    }
+  }
+}
+
+std::string VulkanCommandProcessor::TakeGPUTimeReport(u32 frames) {
+  return gpu_time_query_pool_ != VK_NULL_HANDLE ? gpu_time_breakdown_.TakeReport(frames)
+                                                : std::string();
 }
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -5102,6 +5186,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     CollectGPUTimestamps(submission_completed_ - fences_awaited, submission_completed_);
   }
 #endif
+  CollectGPUTimeBreakdown();
   DeliverCompletedOcclusionQueries();
 
   while (!submissions_in_flight_semaphores_.empty()) {
@@ -5198,7 +5283,11 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     // the dog's texture and sun lighting flicker there).
     await_submission = std::max(await_submission, GetCurrentSubmission() - 1);
   }
+  const auto frame_sync_start = guest_frame_log_.GetSyncStart();
   CheckSubmissionFenceAndDeviceLoss(await_submission);
+  if (is_opening_frame && GetXenosSettings().gpu_sync_at_frame_start.Get()) {
+    guest_frame_log_.NoteSync(GPUSyncKind::kFrameSync, frame_sync_start);
+  }
   if (device_lost_ || submission_completed_ < await_submission) {
     return false;
   }
@@ -5221,6 +5310,9 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
     deferred_command_buffer_.Reset();
     upload_command_buffer_.Reset();
+    if (GetXenosSettings().log_guest_fps.Get()) {
+      BeginGPUTimeBreakdown();
+    }
     if (GetVulkanSettings().shared_memory_upload_first.Get()) {
       // The shared memory must know every page that the commands of this submission use.
       InvalidateAllVertexBufferResidency();
@@ -5647,6 +5739,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     }
 
     SubmitBarriers(true);
+    deferred_command_buffer_.EndTimestamps();
 
     REX_ASSERT(!fences_free_.empty());
     VkFence fence = fences_free_.back();
@@ -5697,6 +5790,11 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     command_buffers_submitted_.emplace_back(submission_current, command_buffer);
     submissions_in_flight_fences_.push_back(fence);
     fences_free_.pop_back();
+    if (gpu_time_slot_used_) {
+      gpu_time_slot_used_ = false;
+      gpu_time_pending_.emplace_back(submission_current, gpu_time_slot_next_);
+      gpu_time_slot_next_ = (gpu_time_slot_next_ + 1) % kGPUTimeSlotCount;
+    }
 
     submission_open_ = false;
   }

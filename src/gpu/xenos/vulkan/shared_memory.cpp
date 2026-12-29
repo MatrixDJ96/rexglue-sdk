@@ -297,6 +297,9 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   if (upload_page_ranges.empty()) {
     return true;
   }
+  // The copies and their barriers count as uploads in the GPU time breakdown.
+  const GPUTimeCategory previous_category = command_processor_.GetGPUTimeCategory();
+  command_processor_.SetGPUTimeCategory(GPUTimeCategory::kUpload);
   // Pages that no command in the current submission has accessed yet can be uploaded before all of
   // them, in the upload command buffer, without ending the render pass. Pages already accessed
   // (rewritten by the guest between two draws, for instance) must be uploaded in order.
@@ -400,6 +403,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
                                    upload_regions_.data());
     upload_regions_.clear();
   }
+  command_processor_.SetGPUTimeCategory(previous_category);
   return successful;
 }
 

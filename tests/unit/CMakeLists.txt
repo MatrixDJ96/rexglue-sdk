@@ -66,6 +66,7 @@ add_executable(
   gpu/color_grade_test.cpp
   gpu/xenos_counters_test.cpp
   gpu/gpu_timestamp_ring_test.cpp
+  gpu/guest_frame_log_test.cpp
   gpu/descriptor_set_bind_merge_test.cpp
   gpu/index_buffer_binding_test.cpp
   gpu/edram_dump_dispatch_test.cpp

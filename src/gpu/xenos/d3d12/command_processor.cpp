@@ -2496,10 +2496,17 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     // the skipped pass, so wait for the pipeline instead. Only the first use of a pipeline can
     // stall, as without async compilation.
     REX_FRAME_ZONE(kPipelineWait);
-    if (!GetXenosSettings().async_pipeline_wait.Get() ||
-        !pipeline_cache_->WaitForPipeline(
-            pipeline_handle,
-            std::chrono::milliseconds(GetXenosSettings().async_pipeline_wait_timeout_ms.Get()))) {
+    const bool wait = GetXenosSettings().async_pipeline_wait.Get();
+    const bool was_pending = pipeline_cache_->IsPipelinePending(pipeline_handle);
+    const auto wait_start = guest_frame_log_.GetSyncStart();
+    const bool ready =
+        wait && pipeline_cache_->WaitForPipeline(
+                    pipeline_handle, std::chrono::milliseconds(
+                                         GetXenosSettings().async_pipeline_wait_timeout_ms.Get()));
+    if (wait && was_pending) {
+      guest_frame_log_.NoteSync(GPUSyncKind::kPipelineWait, wait_start);
+    }
+    if (!ready) {
       OnDrawSkipped();
       return true;
     }
@@ -2802,7 +2809,10 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
     readback_buffer_offset += memexport_range.size_bytes;
   }
 
-  if (!AwaitAllQueueOperationsCompletion()) {
+  const auto wait_start = guest_frame_log_.GetSyncStart();
+  const bool awaited = AwaitAllQueueOperationsCompletion();
+  guest_frame_log_.NoteSync(GPUSyncKind::kMemexportReadback, wait_start);
+  if (!awaited) {
     return true;
   }
 
@@ -2914,7 +2924,9 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
     // to the current draw, so the data the guest reads is always one memexport draw old, whether or
     // not the GPU has caught up. A copy recorded in the still-open submission is left to the full
     // path below, as without this setting, so the open submission is never ended here.
+    const auto wait_start = guest_frame_log_.GetSyncStart();
     CheckSubmissionFence(readback.submission_written[read_index]);
+    guest_frame_log_.NoteSync(GPUSyncKind::kMemexportReadback, wait_start);
   }
   bool previous_slot_ready =
       previous_slot_written && readback.submission_written[read_index] <= submission_completed_;
@@ -3166,7 +3178,9 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
   // The previous copy can still be in flight.
   const u64 read_submission = rb.submission_written[read_index];
   if (read_submission > submission_completed_) {
+    const auto wait_start = guest_frame_log_.GetSyncStart();
     CheckSubmissionFence(read_submission);
+    guest_frame_log_.NoteSync(GPUSyncKind::kResolveReadback, wait_start);
     if (read_submission > submission_completed_) {
       return true;
     }
@@ -3367,8 +3381,12 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     // Wait for all earlier work, not just the frame kQueueFrames back.
     await_submission = std::max(await_submission, submission_current_ - 1);
   }
+  const auto frame_sync_start = guest_frame_log_.GetSyncStart();
   CheckSubmissionFence(await_submission);
   if (is_opening_frame) {
+    if (GetXenosSettings().gpu_sync_at_frame_start.Get()) {
+      guest_frame_log_.NoteSync(GPUSyncKind::kFrameSync, frame_sync_start);
+    }
     frame_completed_ = std::max(frame_current_, static_cast<u64>(kQueueFrames)) - kQueueFrames;
     for (u64 frame = frame_completed_ + 1; frame < frame_current_; ++frame) {
       if (closed_frame_submissions_[frame % kQueueFrames] > submission_completed_) {

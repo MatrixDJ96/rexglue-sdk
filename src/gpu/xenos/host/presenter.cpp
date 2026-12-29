@@ -739,6 +739,9 @@ Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
     REX_FRAME_ZONE(kPresent);
     result = DriverPaintAndPresent(execute_ui_drawers);
   }
+  if (result == PaintResult::kPresented || result == PaintResult::kPresentedSuboptimal) {
+    present_count_.fetch_add(1, std::memory_order_relaxed);
+  }
   switch (result) {
     case PaintResult::kPresented:
       surface_paint_connection_was_optimal_at_successful_paint_ = true;

@@ -164,6 +164,14 @@ class VulkanCommandProcessor : public CommandProcessor {
     return deferred_command_buffer_;
   }
 
+  /** Names the work of the next commands for the GPU time in the [guest-fps] line. */
+  void SetGPUTimeCategory(GPUTimeCategory category) {
+    deferred_command_buffer_.SetTimestampCategory(category);
+  }
+  GPUTimeCategory GetGPUTimeCategory() const {
+    return deferred_command_buffer_.GetTimestampCategory();
+  }
+
   /** Executed before GetDeferredCommandBuffer() in the same submission. */
   DeferredCommandBuffer& GetUploadCommandBuffer() {
     REX_ASSERT(submission_open_);
@@ -322,6 +330,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueDraw(xenos::PrimitiveType prim_type, u32 index_count, IndexBuffer* index_buffer_info,
                  bool major_mode_explicit) override;
   bool IssueCopy() override;
+  std::string TakeGPUTimeReport(u32 frames) override;
   /** Makes the open occlusion query count as visible, as it misses the samples of the draw. */
   void OnDrawSkipped() override;
 
@@ -558,6 +567,10 @@ class VulkanCommandProcessor : public CommandProcessor {
   void DestroyScratchBuffer();
   void InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
+  /** Times the open submission for gpu.xenos.log_guest_fps, creating the query pool once. */
+  void BeginGPUTimeBreakdown();
+  /** Adds the timestamps of the completed submissions to the breakdown. */
+  void CollectGPUTimeBreakdown();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** Creates the timestamp query pool when perf.gpu_timing is set and the queue has timestamps. */
   void InitializeGPUTiming();
@@ -881,6 +894,17 @@ class VulkanCommandProcessor : public CommandProcessor {
    */
   std::unordered_map<u64, u32> memexport_readback_frame_counts_;
   u64 memexport_readback_counts_frame_ = 0;
+
+  static constexpr u32 kGPUTimeSlotCount = 64;
+  VkQueryPool gpu_time_query_pool_ = VK_NULL_HANDLE;
+  /** Empty until the breakdown is first needed. */
+  std::vector<GPUTimestampSlot> gpu_time_slots_;
+  u32 gpu_time_slot_next_ = 0;
+  /** Whether the open submission uses gpu_time_slot_next_. */
+  bool gpu_time_slot_used_ = false;
+  /** Pairs of submission and slot not read yet. */
+  std::deque<std::pair<u64, u32>> gpu_time_pending_;
+  GPUTimeBreakdown gpu_time_breakdown_;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

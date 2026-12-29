@@ -112,8 +112,9 @@ class VulkanPipelineCache {
    * @param handle Handle from ConfigurePipeline.
    * @param timeout The longest wait, after which the placeholder is left. A pipeline this thread is
    *                creating is finished first.
+   * @return Whether the pipeline was not ready.
    */
-  void WaitForPipeline(void* handle, std::chrono::milliseconds timeout);
+  bool WaitForPipeline(void* handle, std::chrono::milliseconds timeout);
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                     const IPipelineLayoutProvider*& pipeline_layout_out,
                                     bool* is_placeholder_out = nullptr) const;

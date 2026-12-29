@@ -40,6 +40,7 @@
 #include <rex/utility.h>
 #include <rex/platform/sync.h>
 #include "gpu/xenos/frame_limiter.h"
+#include "gpu/xenos/guest_frame_log.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/xenos_export.h"
 
@@ -406,6 +407,11 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   virtual bool IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                          IndexBuffer* index_buffer_info, bool major_mode_explicit) = 0;
   virtual bool IssueCopy() = 0;
+  /**
+   * Returns the GPU time part of the [guest-fps] line for the frames since the last call, or an
+   * empty string when the driver doesn't measure it.
+   */
+  virtual std::string TakeGPUTimeReport([[maybe_unused]] u32 frames) { return {}; }
   /** Called for a draw of the title that the driver could not run. */
   virtual void OnDrawSkipped() {}
 
@@ -448,11 +454,12 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   u32 counter_ = 0;
   FrameLimiter frame_limiter_;
+  GuestFrameLog guest_frame_log_;
   /**
    * g_frame_events totals (texture loads, bytes uploaded, shader translations, pipelines created)
    * at the previous swap, for the frame recorder's rows.
    */
-  u64 recorder_events_last_[4] = {};
+  FrameEventTotals recorder_events_last_{};
 
   u32 primary_buffer_ptr_ = 0;
   u32 primary_buffer_size_ = 0;
@@ -482,6 +489,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   const Setting<bool>* driver_readback_memexport_ = nullptr;
 
  private:
+  /** Follows gpu.xenos.log_guest_fps at a guest swap. */
+  void LogGuestFrame();
+
   /** Stores the ring read pointer to the write-back address, when write-back is enabled. */
   void PublishReadPointer(u32 index);
 

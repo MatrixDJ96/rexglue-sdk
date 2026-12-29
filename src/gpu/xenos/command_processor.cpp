@@ -1051,6 +1051,27 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
   return true;
 }
 
+void CommandProcessor::LogGuestFrame() {
+  if (!GetXenosSettings().log_guest_fps.Get()) {
+    guest_frame_log_.Stop();
+    return;
+  }
+  const auto now = GuestFrameLog::Clock::now();
+  const FrameEventTotals events = GetFrameEventTotals();
+  const Presenter* presenter = graphics_system_ ? graphics_system_->GetHostPresenter() : nullptr;
+  const u64 presents = presenter ? presenter->GetPresentCount() : 0;
+  if (!guest_frame_log_.IsActive()) {
+    guest_frame_log_.Start(now, events, presents);
+    // Drop what was measured before the log was last turned off.
+    TakeGPUTimeReport(1);
+    return;
+  }
+  if (guest_frame_log_.AddFrame(now, events)) {
+    const std::string gpu_time = TakeGPUTimeReport(guest_frame_log_.GetFrames());
+    REXGPU_INFO("[guest-fps] {}", guest_frame_log_.TakeLine(presents, gpu_time));
+  }
+}
+
 bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
                                                   [[maybe_unused]] u32 packet, u32 count) {
   REX_PROFILE_SCOPE("gpu");
@@ -1074,6 +1095,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
     last_frame_tick = now;
   }
 #endif
+  LogGuestFrame();
   rex::platform::Profiler::EndFrame();
 
   u32 magic = reader->ReadAndSwap<memory::FourCCT>();
@@ -1091,10 +1113,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   // first row after it is turned on doesn't hold everything since the last one. The level follows
   // the setting here, so it can change while the game runs.
   {
-    const u64 events_now[4] = {g_frame_events.texture_loads.load(std::memory_order_relaxed),
-                               g_frame_events.upload_bytes.load(std::memory_order_relaxed),
-                               g_frame_events.shader_translations.load(std::memory_order_relaxed),
-                               g_frame_events.pipelines_created.load(std::memory_order_relaxed)};
+    const FrameEventTotals events_now = GetFrameEventTotals();
     auto since_last = [&](int i, u64 divisor = 1) {
       const u64 amount = (events_now[i] - recorder_events_last_[i]) / divisor;
       return amount > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<u32>(amount);
@@ -1103,7 +1122,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
                                              since_last(3)};
     // Bytes short of a whole KB carry over to the next frame, so many small uploads still add up.
     const u64 upload_remainder = (events_now[1] - recorder_events_last_[1]) % 1024;
-    std::memcpy(recorder_events_last_, events_now, sizeof(events_now));
+    recorder_events_last_ = events_now;
     recorder_events_last_[1] -= upload_remainder;
     rex_frame_recorder_end_frame_events(&events);
   }

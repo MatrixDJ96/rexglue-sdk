@@ -121,6 +121,9 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
 
   virtual ~Presenter();
 
+  /** Returns the presents since launch, of the guest output and of UI repaints. */
+  u64 GetPresentCount() const { return present_count_.load(std::memory_order_relaxed); }
+
   bool Attach(gpu::IPresentationHost* host, gpu::Surface* surface) override {
     SetWindowSurfaceFromUIThread(host, surface);
     return surface_ != nullptr;
@@ -570,6 +573,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
    * a repaint request.
    */
   std::atomic<bool> ui_thread_paint_requested_{false};
+  std::atomic<u64> present_count_{0};
 
   /** Spaces overlay only paints and wakes the UI thread when a guest frame is published. */
   OverlayPaintPacer overlay_paint_pacer_;

@@ -168,6 +168,10 @@ class XenosSettings : public SettingOwner {
               "vblank counter ticks every 1 ms when the guest frame rate is unlocked). On "
               "Windows the last 250 are a busy wait, so 250 or less never lets the CPU rest",
               Range{1, 1000});
+  REX_SETTING(bool, log_guest_fps, false,
+              "Log a guest frame rate summary every 5 seconds: average fps, the slowest frame and "
+              "how many frames took longer than 33 ms (stutters). Measured at the guest's frame "
+              "swap, so unaffected by host presentation");
   REX_SETTING(i32, frame_recorder, 0,
               "Per-frame time breakdown kept in memory (rex/perf/frame_recorder.h): 0 = off, 1 = "
               "frame sections, 2 = also the sections inside each draw, which costs more",

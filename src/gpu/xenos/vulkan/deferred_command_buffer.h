@@ -20,6 +20,7 @@
 #include <rex/math.h>
 #include "gpu/xenos/host/vulkan/api.h"
 #include "gpu/xenos/host/deferred_stream.h"
+#include "gpu/xenos/vulkan/gpu_time_breakdown.h"
 
 namespace rex::gpu::vulkan {
 
@@ -36,6 +37,17 @@ class DeferredCommandBuffer {
   /** Exchanges the recorded commands with another buffer of the same command processor. */
   void Swap(DeferredCommandBuffer& other) { std::swap(command_stream_, other.command_stream_); }
   void Execute(VkCommandBuffer command_buffer);
+
+  /**
+   * Times the commands recorded from now to EndTimestamps by category. Outside a render pass only.
+   *
+   * @param slot Must stay valid until EndTimestamps, its first_query is set by the caller.
+   */
+  void BeginTimestamps(VkQueryPool query_pool, GPUTimestampSlot& slot);
+  void EndTimestamps();
+  /** The category of the commands that follow. */
+  void SetTimestampCategory(GPUTimeCategory category) { timestamp_category_ = category; }
+  GPUTimeCategory GetTimestampCategory() const { return timestamp_category_; }
 
   // render_pass_begin->pNext must be null.
   void CmdVkBeginRenderPass(const VkRenderPassBeginInfo* render_pass_begin,
@@ -410,6 +422,7 @@ class DeferredCommandBuffer {
     kVkSetStencilReference,
     kVkSetStencilWriteMask,
     kVkSetViewport,
+    kVkWriteTimestamp,
   };
 
   using Stream = gpu::DeferredStream<Command>;
@@ -608,12 +621,27 @@ class DeferredCommandBuffer {
     static_assert(alignof(VkViewport) <= alignof(uintmax_t));
   };
 
+  struct ArgsVkWriteTimestamp {
+    VkPipelineStageFlagBits stage;
+    VkQueryPool query_pool;
+    u32 query;
+  };
+
+  void WriteTimestamp(GPUTimeCategory category);
+
   void* WriteCommand(Command command, size_t arguments_size_bytes);
 
   const VulkanCommandProcessor& command_processor_;
 
   /** uintmax_t elements give uint64_t and pointer alignment to all structures. */
   Stream command_stream_;
+
+  VkQueryPool timestamp_query_pool_ = VK_NULL_HANDLE;
+  /** Null when the commands are not timed. */
+  GPUTimestampSlot* timestamp_slot_ = nullptr;
+  GPUTimeCategory timestamp_category_ = GPUTimeCategory::kOther;
+  /** The category of the last timestamp written. */
+  GPUTimeCategory timestamp_category_written_ = GPUTimeCategory::kOther;
 };
 
 }  // namespace rex::gpu::vulkan

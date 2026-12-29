@@ -108,6 +108,10 @@ class PipelineCache {
   ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
     return reinterpret_cast<const Pipeline*>(handle)->state.load(std::memory_order_acquire);
   }
+  /** Whether the pipeline is still queued or being created. */
+  bool IsPipelinePending(void* handle) const {
+    return reinterpret_cast<const Pipeline*>(handle)->is_pending.load(std::memory_order_acquire);
+  }
   ID3D12RootSignature* GetRootSignatureByHandle(void* handle) const {
     return reinterpret_cast<const Pipeline*>(handle)->root_signature.load(
         std::memory_order_acquire);

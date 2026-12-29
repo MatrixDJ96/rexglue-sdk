@@ -1476,6 +1476,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
           draw_state::kResolveCopyShaderInfo[static_cast<size_t>(copy_shader)];
       bool direct_resolved = false;
       if (GetPath() == Path::kHostRenderTargets) {
+        command_processor_.SetGPUTimeCategory(GPUTimeCategory::kResolveDump);
         if (command_processor_.GetXenosSettings().direct_host_resolve.Get()) {
           direct_resolved = TryDirectResolve(resolve_info, copy_shader, draw_resolution_scaled);
           if (direct_resolved) {
@@ -1561,6 +1562,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
             dfn.vkUpdateDescriptorSets(device, 1, &write_descriptor_set_dest, 0, nullptr);
           }
 
+          command_processor_.SetGPUTimeCategory(GPUTimeCategory::kResolve);
           if (draw_resolution_scaled) {
             texture_cache.UseScaledResolveBufferForWrite(copy_dest_use_start, copy_dest_use_length);
           } else {
@@ -1605,6 +1607,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
     copied = true;
   }
   if (direct_resolve && copied) {
+    command_processor_.SetGPUTimeCategory(GPUTimeCategory::kResolve);
     PerformDirectResolve(resolve_info, *direct_resolve, texture_cache, write_memory);
   }
 
@@ -1612,6 +1615,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   bool clear_depth = resolve_info.IsClearingDepth();
   bool clear_color = resolve_info.IsClearingColor();
   if (clear_depth || clear_color) {
+    command_processor_.SetGPUTimeCategory(GPUTimeCategory::kResolveClear);
     switch (GetPath()) {
       case Path::kHostRenderTargets: {
         Transfer::Rectangle clear_rectangle;

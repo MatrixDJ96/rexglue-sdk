@@ -29,6 +29,39 @@ DeferredCommandBuffer::DeferredCommandBuffer(const VulkanCommandProcessor& comma
 
 void DeferredCommandBuffer::Reset() {
   command_stream_.Clear();
+  timestamp_slot_ = nullptr;
+}
+
+void DeferredCommandBuffer::BeginTimestamps(VkQueryPool query_pool, GPUTimestampSlot& slot) {
+  timestamp_query_pool_ = query_pool;
+  slot.count = 0;
+  CmdVkResetQueryPool(query_pool, slot.first_query, GPUTimestampSlot::kQueryCount);
+  timestamp_slot_ = &slot;
+  WriteTimestamp(GPUTimeCategory::kOther);
+}
+
+void DeferredCommandBuffer::EndTimestamps() {
+  if (timestamp_slot_) {
+    // Its category ends the last interval and is not counted.
+    WriteTimestamp(GPUTimeCategory::kCount);
+    timestamp_slot_ = nullptr;
+  }
+}
+
+void DeferredCommandBuffer::WriteTimestamp(GPUTimeCategory category) {
+  timestamp_category_written_ = category;
+  GPUTimestampSlot& slot = *timestamp_slot_;
+  // The last query is for the end.
+  if (slot.count + (category != GPUTimeCategory::kCount) >= GPUTimestampSlot::kQueryCount) {
+    return;
+  }
+  auto& args = *reinterpret_cast<ArgsVkWriteTimestamp*>(
+      command_stream_.Write(Command::kVkWriteTimestamp, sizeof(ArgsVkWriteTimestamp)));
+  args.stage =
+      slot.count ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+  args.query_pool = timestamp_query_pool_;
+  args.query = slot.first_query + slot.count;
+  slot.categories[slot.count++] = static_cast<u8>(category);
 }
 
 void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
@@ -346,6 +379,11 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                                  rex::RoundUpPow2(sizeof(ArgsVkSetViewport), alignof(VkViewport))));
       } break;
 
+      case Command::kVkWriteTimestamp: {
+        auto& args = *reinterpret_cast<const ArgsVkWriteTimestamp*>(stream);
+        dfn.vkCmdWriteTimestamp(command_buffer, args.stage, args.query_pool, args.query);
+      } break;
+
       default:
         REX_UNHANDLED_CASE(header.command);
         break;
@@ -444,6 +482,9 @@ void DeferredCommandBuffer::CmdVkBeginRendering(const VkRenderingInfo* rendering
 }
 
 void* DeferredCommandBuffer::WriteCommand(Command command, size_t arguments_size_bytes) {
+  if (timestamp_slot_ && timestamp_category_ != timestamp_category_written_) {
+    WriteTimestamp(timestamp_category_);
+  }
   return command_stream_.Write(command, arguments_size_bytes);
 }
 

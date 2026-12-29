@@ -977,10 +977,10 @@ void VulkanPipelineCache::AwaitPipelineCreation() {
   rex::platform::Wait(creation_completion_event_.get(), false);
 }
 
-void VulkanPipelineCache::WaitForPipeline(void* handle, std::chrono::milliseconds timeout) {
+bool VulkanPipelineCache::WaitForPipeline(void* handle, std::chrono::milliseconds timeout) {
   const auto* pipeline = reinterpret_cast<const Pipeline*>(handle);
   if (!pipeline->is_placeholder.load(std::memory_order_acquire)) {
-    return;
+    return false;
   }
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   std::unique_lock<std::mutex> lock(creation_request_lock_);
@@ -1001,6 +1001,7 @@ void VulkanPipelineCache::WaitForPipeline(void* handle, std::chrono::millisecond
     REX_PERF_INC("pipelines_created_on_gpu_thread");
     lock.lock();
   }
+  return true;
 }
 
 void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
