@@ -180,6 +180,30 @@ bool Presenter::PaintFromUIThread(bool force_paint) {
       WaitForUITickFromUIThread();
 
       paint_result = PaintAndPresent(draw_ui);
+      if (paint_result == PaintResult::kNotPresentedConnectionOutdated) {
+        // Nothing reached the screen because the swapchain or the surface has
+        // become invalid (in Vulkan, VK_ERROR_OUT_OF_DATE_KHR,
+        // VK_ERROR_SURFACE_LOST_KHR, VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT,
+        // or a failed submission that left an image acquired). Reconnect now,
+        // while this thread owns painting, instead of in the next
+        // PaintFromUIThread. Once reconnected, the paint mode returns to the
+        // desired one and the guest output thread can present the next frame by
+        // itself. If the surface can't be connected to now (zero-area while
+        // minimized, or the swapchain can't be created), the state becomes
+        // kUnconnectedRetryAtStateChange and the next resize or restore
+        // reconnects, as after any failed connection. A lost device is not
+        // retried here: it's reported as kGPULost*.
+        bool reconnect_repaint_needed;
+        UpdateSurfacePaintConnectionFromUIThread(&reconnect_repaint_needed, false);
+        if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
+          // The dropped frame was never shown - show it on the new swapchain.
+          request_repaint_immediately = true;
+        } else {
+          REXGPU_INFO(
+              "Presenter: Couldn't reconnect to the surface after a dropped "
+              "present, waiting for the window to change state");
+        }
+      }
       if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
         request_repaint_immediately = true;
       }
@@ -607,7 +631,7 @@ void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_ou
           surface_paint_connection_has_implicit_vsync_ = is_vsync_implicit;
           surface_width_in_paint_connection_ = surface_width;
           surface_height_in_paint_connection_ = surface_height;
-          if (!is_reconnect) {
+          if (!is_reconnect && repaint_needed_out) {
             *repaint_needed_out = true;
           }
           break;
