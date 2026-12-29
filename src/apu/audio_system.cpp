@@ -12,6 +12,7 @@
 
 #include <rex/apu/audio_driver.h>
 #include <rex/logging/log_category.h>
+#include <rex/setting.h>
 #include <rex/utility.h>
 
 #include "apu/gap_ramp.h"
@@ -46,6 +47,12 @@ struct MixSlot {
   StreamGuard guard;
 };
 
+/** The gain and the surround levels of one period. */
+struct Levels {
+  f32 gain = 1.0f;
+  SurroundWeights surround;
+};
+
 }  // namespace
 
 struct AudioSystem::State {
@@ -76,6 +83,13 @@ struct AudioSystem::State {
   /** Device callback only, started again for each device. */
   GapRamp ramp;
   MoveOnlyFunction<void(u32)> mix_period;
+
+  /** The mix only tries it, so that a change of the settings never holds the device up. */
+  std::mutex levels_mutex;
+  Levels published_levels;
+  ScopeGuard levels_watch;
+  /** The last complete set the mix took. */
+  Levels levels;
 
   std::array<MixSlot, kMaxStreams> mix_slots;
   f32 master_applied = 1.0f;
@@ -183,6 +197,16 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
   s.out_pos = 0;
   s.out_channels = 0;
 
+  s.levels_watch = rex::Bind(
+      [this](const f64& gain, const f64& center, const f64& surround, const f64& lfe) {
+        std::lock_guard lock(state_->levels_mutex);
+        state_->published_levels = {static_cast<f32>(gain),
+                                    {.center = static_cast<f32>(center),
+                                     .surround = static_cast<f32>(surround),
+                                     .lfe = static_cast<f32>(lfe)}};
+      },
+      settings_.gain, settings_.center, settings_.surround, settings_.lfe);
+
   s.mix_period = [this](u32 out_channels) {
     State& s = *state_;
     std::array<bool, kMaxStreams> have{};
@@ -241,9 +265,12 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       }
     }
 
+    if (std::unique_lock lock(s.levels_mutex, std::try_to_lock); lock) {
+      s.levels = s.published_levels;
+    }
     const bool muted =
         settings_.mute.Get() || (settings_.mute_unfocused.Get() && !s.focused.load());
-    const f32 master_target = muted ? 0.0f : static_cast<f32>(settings_.gain.Get());
+    const f32 master_target = muted ? 0.0f : s.levels.gain;
     f32 constant_gain = master_target;
     if (s.master_applied != master_target) {
       RampGain(s.planar.data(), rex::apu::kAudioChannelSamples, s.master_applied, master_target);
@@ -252,10 +279,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
     s.master_applied = master_target;
 
     if (out_channels == rex::apu::kAudioFrameChannels) {
-      const SurroundWeights weights{static_cast<f32>(settings_.center.Get()),
-                                    static_cast<f32>(settings_.surround.Get()),
-                                    static_cast<f32>(settings_.lfe.Get())};
-      MixSurround(s.out.data(), s.planar.data(), rex::apu::kAudioChannelSamples, weights,
+      MixSurround(s.out.data(), s.planar.data(), rex::apu::kAudioChannelSamples, s.levels.surround,
                   constant_gain);
     } else {
       MixStereo(s.out.data(), s.planar.data(), rex::apu::kAudioChannelSamples, StereoWeights{},
@@ -380,6 +404,7 @@ void AudioSystem::Stop() {
   }
   state_->wake.notify_all();
   state_->thread.join();
+  state_->levels_watch.Reset();
   state_->driver = nullptr;
   state_->channels = 2;
 }

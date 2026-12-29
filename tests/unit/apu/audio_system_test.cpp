@@ -31,6 +31,7 @@
 #include <rex/driver_context.h>
 #include <rex/driver_registration.h>
 #include <rex/driver_module.h>
+#include <rex/setting.h>
 
 #include "apu/gap_ramp.h"
 #include "apu/mix.h"
@@ -335,6 +336,70 @@ REX_TEST_CASE("gain and the surround levels scale what reaches the device", "[ap
         CHECK(found);
         audio.CloseStream(*stream);
       });
+}
+
+REX_TEST_CASE("the levels written in one batch reach the device together", "[apu]") {
+  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+    auto stream = audio.OpenStream([] {});
+    REQUIRE(stream);
+    Feeder feeder(audio, *stream, Constant(0.2f));
+    const auto set = [&settings = audio.GetSettings()](rex::f64 level) {
+      const rex::SettingsBatch batch;
+      return settings.center.Set(level) && settings.surround.Set(level) && settings.lfe.Set(level);
+    };
+    std::atomic<bool> stop{false};
+    bool stored = true;
+    std::thread writer([&] {
+      for (rex::u32 i = 0; !stop; ++i) {
+        stored &= set(i % 2 ? 0.25 : 0.75);
+      }
+    });
+    const bool played = WaitFor([&] { return g_device.GetBlockCount() >= 60; });
+    stop = true;
+    writer.join();
+    CHECK(played);
+    CHECK(stored);
+    bool together = true;
+    bool low = false;
+    bool high = false;
+    for (const Block& block : g_device.Take()) {
+      for (rex::u32 n = 0; n < kPeriodFrames; ++n) {
+        const rex::f32 center = At(block, 6, 2, n);
+        together &= At(block, 6, 3, n) == center && At(block, 6, 4, n) == center &&
+                    At(block, 6, 5, n) == center;
+      }
+      low |= Near(At(block, 6, 2, 100), 0.05f, 1e-4f);
+      high |= Near(At(block, 6, 2, 100), 0.15f, 1e-4f);
+    }
+    CHECK(together);
+    CHECK(low);
+    CHECK(high);
+
+    CHECK(set(0.5));
+    CHECK(WaitFor([&] {
+      return std::ranges::any_of(g_device.Take(), [](const Block& block) {
+        return Near(At(block, 6, 2, 100), 0.1f, 1e-4f);
+      });
+    }));
+    audio.CloseStream(*stream);
+  });
+}
+
+REX_TEST_CASE("each channel of a frame reaches its own speakers", "[apu]") {
+  constexpr rex::u32 kSample = 27;
+  for (rex::u32 channel = 0; channel < rex::apu::kAudioFrameChannels; ++channel) {
+    Frame planar{};
+    planar[channel * kPeriodFrames + kSample] = 0.5f;
+    Frame surround{};
+    rex::apu::MixSurround(surround.data(), planar.data(), kPeriodFrames, {}, 1.0f);
+    for (rex::u32 i = 0; i < rex::apu::kAudioFrameChannels; ++i) {
+      CHECK(surround[kSample * 6 + i] == (channel == i ? 0.5f : 0.0f));
+    }
+    std::array<rex::f32, 2 * kPeriodFrames> stereo{};
+    rex::apu::MixStereo(stereo.data(), planar.data(), kPeriodFrames, {}, 1.0f);
+    CHECK((stereo[kSample * 2] > 0) == (channel == 0 || channel == 2 || channel == 4));
+    CHECK((stereo[kSample * 2 + 1] > 0) == (channel == 1 || channel == 2 || channel == 5));
+  }
 }
 
 REX_TEST_CASE("a stereo device gets a folded mix", "[apu]") {
