@@ -301,6 +301,9 @@ class VulkanTextureCache final : public TextureCache {
     Usage usage_ = Usage::kUndefined;
 
     std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_;
+    /** The key and the view GetView returned last, null before the first one. */
+    ViewKey last_view_key_;
+    VkImageView last_view_ = VK_NULL_HANDLE;
     std::unique_ptr<VulkanTexture> texture_3d_as_2d_;
   };
 
@@ -407,6 +410,33 @@ class VulkanTextureCache final : public TextureCache {
   u32 sampler_max_count_;
 
   xenos::AnisoFilter max_anisotropy_;
+
+  /**
+   * The last GetSamplerParameters result of each fetch constant, which only depends on the fetch
+   * constant, the filters of the binding, the anisotropic override and
+   * allow_invalid_fetch_constants.
+   */
+  struct SamplerParametersMemo {
+    u32 fetch_dwords[6];
+    u32 binding_filters;
+    i32 anisotropic_override;
+    bool allow_invalid_fetch_constants;
+    bool valid;
+    SamplerParameters parameters;
+  };
+  mutable std::array<SamplerParametersMemo, xenos::kTextureFetchConstantCount>
+      sampler_parameters_memo_{};
+
+  /**
+   * Direct-mapped memo of the samplers used in a submission, which can't be destroyed while it is
+   * open.
+   */
+  struct UsedSamplerMemo {
+    u64 submission = UINT64_MAX;
+    SamplerParameters parameters;
+    VkSampler sampler = VK_NULL_HANDLE;
+  };
+  std::array<UsedSamplerMemo, 64> used_sampler_memo_;
 
   std::unordered_map<SamplerParameters, Sampler, SamplerParameters::Hasher> samplers_;
   std::pair<const SamplerParameters, Sampler>* sampler_used_first_ = nullptr;

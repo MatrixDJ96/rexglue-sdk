@@ -22,12 +22,14 @@ namespace vulkan {
 
 VulkanUploadBufferPool::VulkanUploadBufferPool(const VulkanDevice* const vulkan_device,
                                                const VkBufferUsageFlags usage,
-                                               const size_t page_size)
+                                               const size_t page_size,
+                                               const size_t buffer_tail_size)
     : GraphicsUploadBufferPool(static_cast<size_t>(
           rex::RoundUpNonZero(static_cast<VkDeviceSize>(page_size),
                               vulkan_device->GetProperties().nonCoherentAtomSize))),
       vulkan_device_(vulkan_device),
-      usage_(usage) {}
+      usage_(usage),
+      buffer_tail_size_(buffer_tail_size) {}
 
 u8* VulkanUploadBufferPool::Request(u64 submission_index, size_t size, size_t alignment,
                                     VkBuffer& buffer_out, VkDeviceSize& offset_out) {
@@ -70,7 +72,7 @@ std::unique_ptr<GraphicsUploadBufferPool::Page> VulkanUploadBufferPool::CreatePa
   buffer_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
   buffer_create_info.pNext = nullptr;
   buffer_create_info.flags = 0;
-  buffer_create_info.size = static_cast<VkDeviceSize>(page_size_);
+  buffer_create_info.size = static_cast<VkDeviceSize>(page_size_ + buffer_tail_size_);
   buffer_create_info.usage = usage_;
   buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   buffer_create_info.queueFamilyIndexCount = 0;
@@ -95,7 +97,7 @@ std::unique_ptr<GraphicsUploadBufferPool::Page> VulkanUploadBufferPool::CreatePa
       return nullptr;
     }
     allocation_size_ = memory_requirements.size;
-    if (allocation_size_ > page_size_) {
+    if (allocation_size_ > page_size_ + buffer_tail_size_) {
       // Occupy the allocation padding unless that needs more memory.
       buffer_create_info.size = allocation_size_;
       VkBuffer buffer_expanded;
@@ -107,7 +109,7 @@ std::unique_ptr<GraphicsUploadBufferPool::Page> VulkanUploadBufferPool::CreatePa
             vulkan_device_->GetMemoryTypes(), memory_requirements.memoryTypeBits, false);
         if (memory_requirements_expanded.size <= allocation_size_ &&
             memory_type_expanded != UINT32_MAX) {
-          page_size_ = static_cast<size_t>(allocation_size_);
+          page_size_ = static_cast<size_t>(allocation_size_) - buffer_tail_size_;
           allocation_size_ = memory_requirements_expanded.size;
           memory_type_ = memory_type_expanded;
           dfn.vkDestroyBuffer(device, buffer, nullptr);

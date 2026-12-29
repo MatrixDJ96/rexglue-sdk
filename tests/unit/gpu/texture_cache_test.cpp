@@ -268,6 +268,12 @@ REX_TEST_CASE_METHOD(Fixture, "Two bindings of one texture load it once", "[gpu]
   CHECK(cache.loads == 2);
   CHECK(cache.creates == 1);
   CHECK(cache.BoundTexture(1) == cache.BoundTexture(0));
+
+  // A destroyed texture is not found again.
+  cache.ClearCache();
+  cache.RequestTextures(0b11);
+  CHECK(cache.creates == 2);
+  CHECK(cache.loads == 3);
 }
 
 REX_TEST_CASE_METHOD(Fixture,

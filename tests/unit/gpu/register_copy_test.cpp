@@ -9,8 +9,10 @@
 
 #include <array>
 #include <cstring>
+#include <numeric>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <rex/types.h>
 
@@ -61,4 +63,29 @@ TEST_CASE("CopyChangedRegisters reads an unaligned source", "[gpu]") {
                                        reinterpret_cast<const u32*>(ring.data() + 1), 2)
             .has_value());
   CHECK(registers == std::array<u32, 2>{0x11223344, 0x55667788});
+}
+
+TEST_CASE("CopyFloatConstantRuns packs the constants in the bitmap", "[gpu]") {
+  using rex::u32;
+  using rex::u64;
+  std::vector<u32> constants(256 * 4);
+  std::iota(constants.begin(), constants.end(), u32{0});
+  // Runs at the start and the end of a word, a whole word, one constant, and none.
+  const u64 bitmaps[][4] = {{0xC00000000000000F, ~u64{0}, 1, u64{1} << 63},
+                            {0b1011011101111, 0, 0, 0xAAAAAAAAAAAAAAAA},
+                            {}};
+  for (const auto& bitmap : bitmaps) {
+    std::vector<u32> expected;
+    for (u32 i = 0; i < 256; ++i) {
+      if (bitmap[i >> 6] & (u64{1} << (i & 63))) {
+        expected.insert(expected.end(), constants.begin() + i * 4, constants.begin() + i * 4 + 4);
+      }
+    }
+    // Nothing is written past the marked constants.
+    expected.push_back(0xFFFFFFFF);
+    std::vector<u32> packed(expected.size(), 0xFFFFFFFF);
+    rex::gpu::CopyFloatConstantRuns(reinterpret_cast<rex::u8*>(packed.data()), constants.data(),
+                                    bitmap);
+    CHECK(packed == expected);
+  }
 }

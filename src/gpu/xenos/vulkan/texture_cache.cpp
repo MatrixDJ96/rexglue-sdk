@@ -666,6 +666,21 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
   const auto& regs = GetRegisterFile();
   xenos::TextureFetch fetch = regs.GetTextureFetch(binding.fetch_constant);
 
+  SamplerParametersMemo& memo = sampler_parameters_memo_[binding.fetch_constant];
+  static_assert(sizeof(fetch) == sizeof(memo.fetch_dwords));
+  const u32 binding_filters =
+      static_cast<u32>(binding.mag_filter) | (static_cast<u32>(binding.min_filter) << 8) |
+      (static_cast<u32>(binding.mip_filter) << 16) | (static_cast<u32>(binding.aniso_filter) << 24);
+  const i32 anisotropic_override = command_processor_.GetGraphicsDriver().GetAnisotropicOverride();
+  const bool allow_invalid_fetch_constants =
+      command_processor_.GetXenosSettings().allow_invalid_fetch_constants.Get();
+  if (memo.valid && memo.binding_filters == binding_filters &&
+      memo.anisotropic_override == anisotropic_override &&
+      memo.allow_invalid_fetch_constants == allow_invalid_fetch_constants &&
+      !std::memcmp(memo.fetch_dwords, &fetch, sizeof(memo.fetch_dwords))) {
+    return memo.parameters;
+  }
+
   SamplerParameters parameters;
 
   xenos::ClampMode fetch_clamp_x, fetch_clamp_y, fetch_clamp_z;
@@ -730,7 +745,6 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
                                           &mip_min_level, &mip_max_level);
   parameters.mip_min_level = mip_min_level;
   bool has_mips = mip_max_level > mip_min_level;
-  i32 anisotropic_override = command_processor_.GetGraphicsDriver().GetAnisotropicOverride();
   if (anisotropic_override > -1 && anisotropic_override < 6 && has_mips &&
       !parameters.mip_base_map && min_mag_linear && mip_filter_bilinear_or_trilinear) {
     aniso_filter = static_cast<xenos::AnisoFilter>(anisotropic_override);
@@ -744,6 +758,12 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
   }
   parameters.aniso_filter = aniso_filter;
 
+  std::memcpy(memo.fetch_dwords, &fetch, sizeof(memo.fetch_dwords));
+  memo.binding_filters = binding_filters;
+  memo.anisotropic_override = anisotropic_override;
+  memo.allow_invalid_fetch_constants = allow_invalid_fetch_constants;
+  memo.parameters = parameters;
+  memo.valid = true;
   return parameters;
 }
 
@@ -751,9 +771,19 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
   REX_ASSERT(command_processor_.IsSubmissionOpen());
   u64 submission_current = command_processor_.GetCurrentSubmission();
 
+  // Already used in this submission, so already at the end of the usage list.
+  UsedSamplerMemo& memo =
+      used_sampler_memo_[(parameters.value ^ (parameters.value >> 6) ^ (parameters.value >> 12)) %
+                         used_sampler_memo_.size()];
+  if (memo.submission == submission_current && memo.parameters == parameters) {
+    has_overflown_out = false;
+    return memo.sampler;
+  }
+
   auto it_existing = samplers_.find(parameters);
   if (it_existing != samplers_.end()) {
     std::pair<const SamplerParameters, Sampler>& sampler = *it_existing;
+    memo = {submission_current, parameters, sampler.second.sampler};
     REX_ASSERT(sampler.second.last_usage_submission <= submission_current);
     if (sampler.second.last_usage_submission < submission_current) {
       sampler.second.last_usage_submission = submission_current;
@@ -1857,8 +1887,14 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed, u32 host_
 
   view_key.is_array = static_cast<u32>(is_array);
 
+  // Usually the same view as last time. Views live as long as the texture.
+  if (last_view_ != VK_NULL_HANDLE && last_view_key_ == view_key) {
+    return last_view_;
+  }
   auto it = views_.find(view_key);
   if (it != views_.end()) {
+    last_view_key_ = view_key;
+    last_view_ = it->second;
     return it->second;
   }
 

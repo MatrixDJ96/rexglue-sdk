@@ -168,6 +168,8 @@ REX_TEST_CASE("A destroyed translation is freed and its slot empties", "[gpu][sh
   shader.DestroyTranslation(7);
   CHECK(g_destroyed == 1);
   CHECK(shader.GetTranslation(7) == nullptr);
+  shader.GetOrCreateTranslation(7, &is_new);
+  CHECK(is_new);
 }
 
 REX_TEST_CASE("A shader frees the translations it still holds", "[gpu][shader]") {

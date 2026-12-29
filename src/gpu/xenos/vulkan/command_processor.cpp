@@ -67,6 +67,9 @@ namespace rex::gpu::vulkan {
 
 namespace {
 
+/** Descriptor range of the float constants of a stage: all 256, whatever number a draw uses. */
+constexpr VkDeviceSize kFloatConstantsRange = sizeof(f32) * 4 * 256;
+
 constexpr TBuiltInResource kGlslangDefaultTBuiltInResource = {
     /* .maxLights = */ 32,
     /* .maxClipPlanes = */ 6,
@@ -737,7 +740,8 @@ bool VulkanCommandProcessor::SetupContext() {
       vulkan_device, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
       rex::RoundUpPow2(
           std::max(gpu::GraphicsUploadBufferPool::kDefaultPageSize, static_cast<size_t>(16384)),
-          static_cast<size_t>(device_properties.minUniformBufferOffsetAlignment)));
+          static_cast<size_t>(device_properties.minUniformBufferOffsetAlignment)),
+      static_cast<size_t>(kFloatConstantsRange));
 
   VkShaderStageFlags guest_shader_stages =
       guest_shader_vertex_stages_ | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -6736,7 +6740,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
   if ((current_constant_buffers_up_to_date_ & kAllConstantBuffersMask) != kAllConstantBuffersMask) {
     size_t uniform_buffer_alignment =
         static_cast<size_t>(vulkan_device->GetProperties().minUniformBufferOffsetAlignment);
-    // The descriptors hold the page and the size, the offset is given at bind time.
+    // The descriptors hold the page and the size, the offset is given at bind time. Float constants
+    // have the size of all of them, so draws using another number of them keep the set.
     auto set_constant_buffer = [this](u32 index, VkBuffer buffer, VkDeviceSize range,
                                       VkDeviceSize offset) {
       VkDescriptorBufferInfo& buffer_info = current_constant_buffer_infos_[index];
@@ -6782,19 +6787,10 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
         return false;
       }
       set_constant_buffer(SPIRVShaderTranslator::kConstantBufferFloatVertex, buffer,
-                          static_cast<VkDeviceSize>(float_constants_size), offset);
-      for (u32 i = 0; i < 4; ++i) {
-        u64 float_constant_map_entry = current_float_constant_map_vertex_[i];
-        u32 float_constant_index;
-        while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-          float_constant_map_entry &= ~(1ull << float_constant_index);
-          std::memcpy(mapping,
-                      &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + (i << 8) +
-                            (float_constant_index << 2)],
-                      sizeof(f32) * 4);
-          mapping += sizeof(f32) * 4;
-        }
-      }
+                          kFloatConstantsRange, offset);
+      CopyFloatConstantRuns(mapping,
+                            &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)],
+                            current_float_constant_map_vertex_);
       current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                               << SPIRVShaderTranslator::kConstantBufferFloatVertex;
     }
@@ -6810,20 +6806,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
         return false;
       }
       set_constant_buffer(SPIRVShaderTranslator::kConstantBufferFloatPixel, buffer,
-                          static_cast<VkDeviceSize>(float_constants_size), offset);
+                          kFloatConstantsRange, offset);
       f32* const packed_constants = reinterpret_cast<f32*>(mapping);
-      for (u32 i = 0; i < 4; ++i) {
-        u64 float_constant_map_entry = current_float_constant_map_pixel_[i];
-        u32 float_constant_index;
-        while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-          float_constant_map_entry &= ~(1ull << float_constant_index);
-          std::memcpy(mapping,
-                      &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_256_X) + (i << 8) +
-                            (float_constant_index << 2)],
-                      sizeof(f32) * 4);
-          mapping += sizeof(f32) * 4;
-        }
-      }
+      CopyFloatConstantRuns(mapping,
+                            &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_256_X)],
+                            current_float_constant_map_pixel_);
       if (pixel_constant_override != nullptr) {
         ShaderConstantOverrides::ApplyToPacked(
             *pixel_constant_override, packed_constants, current_float_constant_map_pixel_,

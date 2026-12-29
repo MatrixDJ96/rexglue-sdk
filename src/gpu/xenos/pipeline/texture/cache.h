@@ -617,6 +617,24 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u64 current_submission_time_ = 0;
 
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher> textures_;
+  /**
+   * Direct-mapped memo in front of textures_ for FindOrCreateTexture, which runs whenever a texture
+   * binding changes (most draws). A busy frame binds a few thousand different textures.
+   */
+  struct TextureLookupMemoEntry {
+    TextureKey key;
+    Texture* texture = nullptr;
+  };
+  static constexpr u32 kTextureLookupMemoSizeLog2 = 12;
+  std::array<TextureLookupMemoEntry, size_t{1} << kTextureLookupMemoSizeLog2> texture_lookup_memo_;
+  TextureLookupMemoEntry& GetTextureLookupMemoEntry(const TextureKey& key) {
+    u64 words[2];
+    static_assert(sizeof(words) == sizeof(key));
+    std::memcpy(words, &key, sizeof(words));
+    return texture_lookup_memo_[((words[0] ^ (words[1] * UINT64_C(0xC2B2AE3D27D4EB4F))) *
+                                 UINT64_C(0x9E3779B97F4A7C15)) >>
+                                (64 - kTextureLookupMemoSizeLog2)];
+  }
 
   u64 textures_total_host_memory_usage_ = 0;
 

@@ -118,6 +118,10 @@ void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
     REX_ASSERT(found_texture_it != textures_.end());
     if (found_texture_it != textures_.end()) {
       REX_ASSERT(found_texture_it->second.get() == texture);
+      TextureLookupMemoEntry& memo = GetTextureLookupMemoEntry(texture->GetKey());
+      if (memo.texture == texture) {
+        memo.texture = nullptr;
+      }
       textures_.erase(found_texture_it);
     }
   }
@@ -554,7 +558,9 @@ void TextureCache::FinishDirectResolve(const draw_state::ResolveRequest& resolve
 void TextureCache::RequestTextures(u32 used_texture_mask) {
   const auto& regs = GetRegisterFile();
 
-  if (texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
+  // Plain load first: the flag is rarely set, and the exchange is a locked instruction.
+  if (texture_became_outdated_.load(std::memory_order_relaxed) &&
+      texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
     REX_PERF_INC("texture_binding_resets");
     texture_bindings_outdated_check_ = UINT32_MAX;
   }
@@ -884,6 +890,7 @@ void TextureCache::WatchCallback(void* context, [[maybe_unused]] void* data, u64
 
 void TextureCache::DestroyAllTextures(bool from_destructor) {
   ResetTextureBindings(from_destructor);
+  texture_lookup_memo_.fill({});
   textures_.clear();
   REX_PROFILE_PLOT("gpu/texture_cache/textures", 0);
 }
@@ -1012,9 +1019,15 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
     get_host_extent(host_width, host_height, host_depth_or_array_size);
   }
 
+  TextureLookupMemoEntry& memo = GetTextureLookupMemoEntry(key);
+  if (memo.texture && memo.key == key) {
+    return memo.texture;
+  }
   auto found_texture_it = textures_.find(key);
   if (found_texture_it != textures_.end()) {
-    return found_texture_it->second.get();
+    memo.key = key;
+    memo.texture = found_texture_it->second.get();
+    return memo.texture;
   }
 
   Texture* texture;
