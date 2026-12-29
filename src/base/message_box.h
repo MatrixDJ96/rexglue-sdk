@@ -18,7 +18,8 @@
 namespace rex::detail {
 
 /**
- * Shows the message box of the platform, or writes to stderr on POSIX.
+ * Shows the message box of the platform. On POSIX it writes to stderr, and on Linux it then shows
+ * the box through SDL3.
  *
  * @param type The icon and severity.
  * @param message The UTF-8 text.

@@ -59,7 +59,7 @@ The UI system runs headless when no display is available. That happens in three 
 
 | Call | Result |
 |---|---|
-| `ShowMessage` | Logs the message. Unless `ui.driver` is `none`, it shows it too, in a native box on Windows and as a line on stderr elsewhere. |
+| `ShowMessage` | Logs the message. Unless `ui.driver` is `none`, it shows it too, in a native box on Windows and Linux, and as a line on stderr everywhere but on Windows. |
 | `ShowChoice`, `ShowFileDialog` | Return an error. |
 | `ShowPrompt` | Completes immediately as canceled, because a prompt needs an open window. |
 | `GetDisplays` | Returns an empty list. |

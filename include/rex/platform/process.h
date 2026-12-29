@@ -188,7 +188,8 @@ enum class MessageType : u8 {
 };
 
 /**
- * Shows a native message box and blocks until it closes. On POSIX it writes to stderr instead.
+ * Shows a native message box and blocks until it closes. On POSIX it writes to stderr, and
+ * on Linux it then shows the box through SDL3 when a display is available.
  *
  * @param type The icon and severity.
  * @param message The UTF-8 text.
