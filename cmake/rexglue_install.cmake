@@ -319,8 +319,10 @@ rexglue_install_times_end(REPLACE ${_timed_replace} KEEP ${_timed_keep})
 # Multiple SxS installs coexist. Each prefix gets a unique hash entry.
 # Windows keeps it in HKCU\Software\Kitware\CMake\Packages\rexglue (REG_SZ, value name = MD5 hash)
 # Unix keeps it in ~/.cmake/packages/rexglue/<hash> (file containing prefix path)
-install(
-  CODE [[
+option(REXGLUE_REGISTER_PACKAGE "Register the install prefix in the CMake user package registry" ON)
+if (REXGLUE_REGISTER_PACKAGE)
+  install(
+    CODE [[
     # A relative prefix, as in cmake --install --prefix ../x, is made absolute against the folder
     # the install runs from. Windows paths are lower cased before hashing to avoid duplicates.
     cmake_path(ABSOLUTE_PATH CMAKE_INSTALL_PREFIX NORMALIZE OUTPUT_VARIABLE _reg_prefix)
@@ -346,4 +348,5 @@ install(
     message(STATUS "Registered rexglue in CMake user package registry")
     message(STATUS "  -> ${_reg_prefix}")
 ]]
-)
+  )
+endif ()

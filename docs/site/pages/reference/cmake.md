@@ -44,7 +44,7 @@ target_link_libraries(foobar PRIVATE foobar_common)
 The project's `CMakeLists.txt` finds the SDK in one of two ways:
 
 - When the cache variable `REXSDK_DIR` points to an SDK source folder, such as a submodule, it adds that folder with `add_subdirectory` and builds the SDK with the project.
-- Otherwise it finds an installed SDK with `find_package(rexglue)`. CMake searches `CMAKE_PREFIX_PATH` first and then the user package registry, which every install fills.
+- Otherwise it finds an installed SDK with `find_package(rexglue)`. CMake searches `CMAKE_PREFIX_PATH` first and then the user package registry, which every install fills unless `REXGLUE_REGISTER_PACKAGE` is off.
 
 `rexglue init` writes no paths from your machine into the presets and never writes to the registry. For an SDK source tree inside the project, it sets `REXSDK_DIR` to `${sourceDir}/<folder>`. Otherwise it prints how to point CMake at the SDK.
 
@@ -367,6 +367,7 @@ These options apply when you build the SDK itself.
 | `REXGLUE_PGO_PROFILE` | empty | The merged `.profdata` file for `REXGLUE_PGO=USE`. |
 | `REXGLUE_LTO` | `OFF` | Builds the GPU driver libraries with ThinLTO, not on Windows. Links with lld. `REXGLUE_LTO_LINK_FLAGS` adds flags to that link. |
 | `REXGLUE_GPU_LINE_TABLES` | `OFF` | Adds line tables to the GPU driver libraries, so that a sampling profiler finds the source lines. No effect on Windows. |
+| `REXGLUE_REGISTER_PACKAGE` | `ON` | The install step registers the install folder in the CMake user package registry, where `find_package(rexglue)` finds it. |
 | `REXGLUE_VERIFY_HEADERS` | `OFF` | Creates the targets that compile each public header alone. clang-tidy checks the public headers only through these targets. |
 
 ## Install File Times
