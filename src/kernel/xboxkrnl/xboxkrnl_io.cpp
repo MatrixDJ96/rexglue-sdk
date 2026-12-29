@@ -308,9 +308,13 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
 
   if (XSUCCEEDED(result)) {
     u32 bytes_read = 0;
+    const u64 profile_start = LoadProfiler::IsOn() ? LoadProfiler::NowUs() : 0;
     result = file->Read(kernel::GetCurrent(), buffer.GetGuestAddress(), buffer_length,
                         byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1, &bytes_read,
                         apc_context.GetGuestAddress());
+    if (profile_start != 0) {
+      LoadProfiler::AddRead(bytes_read, profile_start);
+    }
     pending = CompletesPending(*file, result);
 
     if (!IsErrorStatus(result) || pending) {
@@ -374,9 +378,13 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
 
   if (XSUCCEEDED(result)) {
     u32 bytes_read = 0;
+    const u64 profile_start = LoadProfiler::IsOn() ? LoadProfiler::NowUs() : 0;
     result = file->ReadScatter(kernel::GetCurrent(), segment_array.GetGuestAddress(), length,
                                byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1,
                                &bytes_read, apc_context.GetGuestAddress());
+    if (profile_start != 0) {
+      LoadProfiler::AddRead(bytes_read, profile_start);
+    }
     pending = CompletesPending(*file, result);
 
     if (!IsErrorStatus(result) || pending) {

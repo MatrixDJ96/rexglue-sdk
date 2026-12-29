@@ -48,11 +48,12 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
               "nothing is read from disk, run the guest clock this many times faster so the "
               "game's timed waits end sooner. 1 or less = off, max 16",
               Range{0.0, 16.0});
-  REX_SETTING(f64, stall_boost, 8.0,
-              "faster_loading: while no frame is presented for 250 ms during a load, run the "
-              "guest clock this many times faster, so a guest-time timeout in the game (about 5 "
-              "s near the end of the Continue load) ends sooner. 1 or less = off, max 16",
-              Range{0.0, 16.0});
+  REX_SETTING(
+      f64, stall_boost, 8.0,
+      "faster_loading: while no frame is presented for diag_stall_ms during a load, run "
+      "the guest clock this many times faster, so a guest-time timeout in the game (about 5 "
+      "s near the end of the Continue load) ends sooner. 1 or less = off, max 16",
+      Range{0.0, 16.0});
   REX_SETTING(u32, idle_boost_window_s, 30,
               "idle_boost: only within this many seconds after a load starts", Range{1, 3600});
   REX_SETTING(u32, stall_boost_max_s, 15,
@@ -68,6 +69,24 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
               Range{1, 4096});
   REX_SETTING(u32, load_timer_quiet_s, 5,
               "Seconds without reads that end a load (load_timer, faster_loading)", Range{1, 3600});
+  REX_SETTING(bool, diag_load_profile, false,
+              "Diagnostic: once a second, log guest disk reads and, per thread, CPU use, sleeps, "
+              "waits and yields ([load-prof] lines), long waits ([wait]) and stalls ([stall]). For "
+              "finding what loading time is spent on. Costs CPU");
+  REX_SETTING(bool, diag_load_profile_sample, false,
+              "Diagnostic: with diag_load_profile, sample where the busiest guest threads spend "
+              "their time and log the hottest functions and call chains once a second "
+              "([load-prof-hot] and [load-prof-chain] lines). Uses the .pdb next to the exe for "
+              "names when there is one. Windows only");
+  REX_SETTING(u32, diag_wait_min_ms, 100,
+              "diag_load_profile: guest waits and sleeps at least this long are logged as [wait] "
+              "lines with the game functions that made them",
+              Range{1, 60000});
+  REX_SETTING(u32, diag_stall_ms, 250,
+              "A gap of this many ms between presented frames is a stall: it starts stall_boost "
+              "(faster_loading) and, with diag_load_profile, is logged as a [stall] with what "
+              "every game thread is doing during it",
+              Range{1, 60000});
   REX_SETTING(std::string, idle_boost_thread, "GameThread",
               "Name of the guest thread whose sleep starts idle_boost", kLockedInGame);
 

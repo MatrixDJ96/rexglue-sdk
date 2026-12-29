@@ -51,6 +51,7 @@
 #include <rex/types.h>
 
 #include "kernel/load_boost.h"
+#include "kernel/load_profiler.h"
 #include "kernel/shim/heap.h"
 #include "kernel/stfs_device_registry.h"
 
@@ -491,6 +492,7 @@ class TitleState : public ITitleExit,
   bool running_ = false;
   std::jthread monitor_;
   std::unique_ptr<LoadBoost> load_boost_;
+  std::unique_ptr<LoadProfiler> load_profiler_;
   rex::ui::IUISystem* attached_ui_ = nullptr;
   std::filesystem::path game_data_root_;
   filesystem::MountFlags game_flags_ = filesystem::MountFlags::kNone;

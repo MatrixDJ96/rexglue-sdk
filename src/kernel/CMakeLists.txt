@@ -115,6 +115,7 @@ set(REXKERNEL_SOURCES
     guest_memory.cpp
     guest_allocator.cpp
     load_boost.cpp
+    load_profiler.cpp
     workspace_heap.cpp
     function_dispatcher.cpp
     # __imp__Xbdm* symbols

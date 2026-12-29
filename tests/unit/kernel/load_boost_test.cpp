@@ -189,3 +189,24 @@ REX_TEST_CASE("The limits of a load follow their settings", "[kernel][load_boost
   title.Run(2s, 0, 0.0, true);
   CHECK(session.Count("END") == 1);
 }
+
+REX_TEST_CASE("A stall is numbered and logged when asked", "[kernel][load_boost]") {
+  LogSession session;
+  Title title;
+  title.config.diag_stall = 1s;
+  title.Run(1s, 0, 0.0, true);
+  title.Run(2s, 0, 0.0, false);
+  CHECK(title.policy.GetStall() == 1);
+  title.Run(kStep, 0, 0.0, true);
+  CHECK(title.policy.GetStall() == 0);
+  CHECK(session.Count("[stall]") == 0);
+  title.config.log_stalls = true;
+  title.Run(900ms, 0, 0.0, false);
+  CHECK(title.policy.GetStall() == 0);
+  title.Run(1s, 0, 0.0, false);
+  CHECK(title.policy.GetStall() == 2);
+  title.Run(kStep, 0, 0.0, true);
+  CHECK(session.Count("[stall] #2 START: no frame presented since ") == 1);
+  CHECK(session.Count("(1000 ms ago)") == 1);
+  CHECK(session.Count(": 1950 ms without a frame") == 1);
+}

@@ -381,6 +381,9 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]] 
   if (LoadBoost* boost = kernel::GetCurrentState().GetLoadBoost(); boost && boost->IsActive()) {
     boost->NoteSwap();
   }
+  if (LoadProfiler::IsOn()) {
+    LoadProfiler::NoteSwap();
+  }
 
   assert(buffer_ptr);
   assert(fetch_ptr);

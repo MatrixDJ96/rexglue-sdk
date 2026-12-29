@@ -49,7 +49,9 @@ class LoadBoostPolicy {
     std::chrono::seconds stall_boost_max{15};
     u64 load_timer_start_mb = 20;
     std::chrono::seconds load_timer_quiet{5};
+    std::chrono::milliseconds diag_stall{250};
     bool log_progress = false; /**< Logs a running load every 5 seconds. */
+    bool log_stalls = false;   /**< Logs the [stall] lines. */
   };
 
   /** Takes a sample, at most kWindow after the one before, and returns the guest time scalar. */
@@ -57,6 +59,9 @@ class LoadBoostPolicy {
 
   /** Ends a running boost and forgets the load, for when every setting that uses it is off. */
   void Stop(TimePoint now);
+
+  /** Returns the number of the stall that runs, 0 for none. */
+  u32 GetStall() const { return in_stall_ ? stall_count_ : 0; }
 
   static constexpr std::chrono::milliseconds kWindow{250};
 
@@ -107,7 +112,8 @@ class LoadBoostPolicy {
 class LoadBoost : public NonCopyable {
  public:
   /**
-   * Starts the sampling thread, which sleeps while faster_loading and load_timer are off.
+   * Starts the sampling thread, which sleeps while faster_loading, load_timer and
+   * diag_load_profile are off.
    *
    * @param settings The settings to follow, which outlive the object.
    */
@@ -115,6 +121,9 @@ class LoadBoost : public NonCopyable {
 
   /** Whether reads, sleeps and swaps are to be counted. */
   bool IsActive() const { return on_.load(std::memory_order_relaxed); }
+
+  /** Returns the number of the stall that runs, 0 for none. */
+  u32 GetStall() const { return stall_.load(std::memory_order_relaxed); }
 
   void AddRead(u64 bytes) { read_bytes_.fetch_add(bytes, std::memory_order_relaxed); }
 
@@ -151,9 +160,10 @@ class LoadBoost : public NonCopyable {
   std::atomic<u64> read_bytes_{0};
   std::atomic<Ticks> slept_{0};
   std::atomic<Ticks> last_swap_{0};
+  std::atomic<u32> stall_{0};
   std::mutex mutex_; /**< Held to set on_, so that the thread can't miss the change. */
   std::condition_variable_any wake_;
-  std::atomic<bool> on_{false}; /**< faster_loading or load_timer is on. */
+  std::atomic<bool> on_{false}; /**< One of the settings that need the thread is on. */
   ScopeGuard on_change_;
   std::jthread thread_; /**< Last, so that it ends before the rest is destroyed. */
 };

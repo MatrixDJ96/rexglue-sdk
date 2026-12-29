@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -352,12 +353,23 @@ u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 in
   }
 
   X_STATUS result = X_STATUS_SUCCESS;
-  if (LoadBoost* boost = kernel::GetCurrentState().GetLoadBoost(); boost && boost->IsActive()) {
-    const auto start = std::chrono::steady_clock::now();
-    result = thread->Delay(processor_mode, alertable, *interval_ptr);
-    boost->AddSleep(thread->GetThreadID(), std::chrono::steady_clock::now() - start);
-  } else {
-    result = thread->Delay(processor_mode, alertable, *interval_ptr);
+  {
+    // Ends before the APCs, which are not part of the sleep.
+    ProfiledWait profiled;
+    if (LoadProfiler::IsOn()) {
+      const i64 interval = static_cast<i64>(static_cast<u64>(*interval_ptr));
+      const i64 asked_us = interval < 0 ? -(interval / 10) : 0;
+      profiled.Begin(WaitKind::kSleep,
+                     static_cast<u32>(std::min(asked_us, i64{std::numeric_limits<u32>::max()})),
+                     "sleep", 1);
+    }
+    if (LoadBoost* boost = kernel::GetCurrentState().GetLoadBoost(); boost && boost->IsActive()) {
+      const auto start = std::chrono::steady_clock::now();
+      result = thread->Delay(processor_mode, alertable, *interval_ptr);
+      boost->AddSleep(thread->GetThreadID(), std::chrono::steady_clock::now() - start);
+    } else {
+      result = thread->Delay(processor_mode, alertable, *interval_ptr);
+    }
   }
 
   if (alertable && result == X_STATUS_USER_APC) {
@@ -368,6 +380,9 @@ u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 in
 }
 
 u32 NtYieldExecution_entry() {
+  if (LoadProfiler::IsOn()) {
+    LoadProfiler::AddYield();
+  }
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
   rex::platform::MaybeYield();
@@ -920,8 +935,74 @@ u32 KeWaitForSingleObject(u32 object_address, u32 wait_reason, u32 processor_mod
   return result;
 }
 
+namespace {
+
+/** Names the type of a dispatcher object for the load profiler. */
+const char* DispatcherTypeName(u32 address) {
+  if (address == 0) {
+    return "null";
+  }
+  switch (kernel::GetCurrentState()
+              .GetAddressSpace()
+              ->TranslateVirtual<X_DISPATCH_HEADER*>(address)
+              ->type) {
+    case kDispatcherManualResetEvent:
+      return "notification-event";
+    case kDispatcherAutoResetEvent:
+      return "sync-event";
+    case kDispatcherMutant:
+      return "mutant";
+    case kDispatcherQueue:
+      return "queue";
+    case kDispatcherSemaphore:
+      return "semaphore";
+    case kDispatcherThread:
+      return "thread";
+    case kDispatcherManualResetTimer:
+    case kDispatcherAutoResetTimer:
+      return "timer";
+    default:
+      return "dispatcher-object";
+  }
+}
+
+/** Names the type of the object of a handle for the load profiler. */
+const char* HandleTypeName(X_HANDLE handle) {
+  const ObjectPin object = kernel::GetCurrent().GetObjectTable().Get(handle);
+  if (!object) {
+    return "invalid-handle";
+  }
+  switch (object.GetType()) {
+    case ObjectType::kEvent:
+      return "event";
+    case ObjectType::kSemaphore:
+      return "semaphore";
+    case ObjectType::kMutant:
+      return "mutant";
+    case ObjectType::kTimer:
+      return "timer";
+    case ObjectType::kFile:
+      return "file";
+    case ObjectType::kNotifyListener:
+      return "notify-listener";
+    case ObjectType::kIOCompletion:
+      return "io-completion";
+    case ObjectType::kThread:
+      return "thread";
+    default:
+      return "object";
+  }
+}
+
+}  // namespace
+
 u32 KeWaitForSingleObject_entry(MappedVoid object_ptr, u32 wait_reason, u32 processor_mode,
                                 u32 alertable, MappedU64 timeout_ptr) {
+  ProfiledWait profiled;
+  if (LoadProfiler::IsOn()) {
+    const u32 object = object_ptr.GetGuestAddress();
+    profiled.Begin(WaitKind::kKeSingle, object, DispatcherTypeName(object), 1);
+  }
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
   auto result = KeWaitForSingleObject(object_ptr.GetGuestAddress(), wait_reason, processor_mode,
                                       alertable, timeout_ptr ? &timeout : nullptr);
@@ -930,6 +1011,10 @@ u32 KeWaitForSingleObject_entry(MappedVoid object_ptr, u32 wait_reason, u32 proc
 
 u32 NtWaitForSingleObjectEx_entry(u32 object_handle, u32 wait_mode, u32 alertable,
                                   MappedU64 timeout_ptr) {
+  ProfiledWait profiled;
+  if (LoadProfiler::IsOn()) {
+    profiled.Begin(WaitKind::kNtSingle, object_handle, HandleTypeName(object_handle), 1);
+  }
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
   ObjectPin object = kernel::GetCurrent().GetObjectTable().Get(object_handle);
   if (!object) {
@@ -948,6 +1033,12 @@ u32 KeWaitForMultipleObjects_entry(u32 count, MappedU32 objects_ptr, u32 wait_ty
                                    u32 processor_mode, u32 alertable, MappedU64 timeout_ptr,
                                    [[maybe_unused]] MappedVoid wait_block_array_ptr) {
   REX_ASSERT(wait_type <= 1);
+
+  ProfiledWait profiled;
+  if (LoadProfiler::IsOn()) {
+    const u32 first = count != 0 ? static_cast<u32>(objects_ptr[0]) : 0;
+    profiled.Begin(WaitKind::kKeMultiple, first, DispatcherTypeName(first), count);
+  }
 
   std::vector<ObjectPin> objects;
   objects.reserve(count);
@@ -1005,6 +1096,11 @@ u32 NtWaitForMultipleObjectsEx(u32 count, be_u32* handles, u32 wait_type, u32 wa
 
 u32 NtWaitForMultipleObjectsEx_entry(u32 count, MappedU32 handles, u32 wait_type, u32 wait_mode,
                                      u32 alertable, MappedU64 timeout_ptr) {
+  ProfiledWait profiled;
+  if (LoadProfiler::IsOn()) {
+    const u32 first = count != 0 ? static_cast<u32>(handles[0]) : 0;
+    profiled.Begin(WaitKind::kNtMultiple, first, HandleTypeName(first), count);
+  }
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
   return NtWaitForMultipleObjectsEx(count, handles, wait_type, wait_mode, alertable,
                                     timeout_ptr ? &timeout : nullptr);
@@ -1012,6 +1108,10 @@ u32 NtWaitForMultipleObjectsEx_entry(u32 count, MappedU32 handles, u32 wait_type
 
 u32 NtSignalAndWaitForSingleObjectEx_entry(u32 signal_handle, u32 wait_handle, u32 alertable,
                                            [[maybe_unused]] u32 r6, MappedU64 timeout_ptr) {
+  ProfiledWait profiled;
+  if (LoadProfiler::IsOn()) {
+    profiled.Begin(WaitKind::kSignalAndWait, wait_handle, HandleTypeName(wait_handle), 1);
+  }
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
   auto& table = kernel::GetCurrent().GetObjectTable();
   ObjectPin signal = table.Get(signal_handle);

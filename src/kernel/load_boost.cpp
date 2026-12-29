@@ -34,8 +34,6 @@ constexpr f64 kIdleSleepFraction = 0.6;
 constexpr f64 kIdleBytesPerSecond = 8.0 * kMiB;
 /** Two windows in a row (0.5 s) before switching on. */
 constexpr u32 kIdleHits = 2;
-/** A gap this long between presented frames is a stall: it starts stall_boost. */
-constexpr auto kStallGap = 250ms;
 constexpr auto kSamplePeriod = 20ms;
 constexpr auto kLoadProgressPeriod = 5s;
 
@@ -187,10 +185,16 @@ f64 LoadBoostPolicy::Update(const Sample& sample, const Config& config) {
     EndBoost("turned off", sample.now);
   }
   // Stall detector.
-  if (!in_stall_ && sample.last_swap != TimePoint{} && sample.now - sample.last_swap >= kStallGap) {
+  if (!in_stall_ && sample.last_swap != TimePoint{} &&
+      sample.now - sample.last_swap >= config.diag_stall) {
     in_stall_ = true;
     stall_last_swap_ = sample.last_swap;
     ++stall_count_;
+    if (config.log_stalls) {
+      REXKRNL_WARN("[stall] #{} START: no frame presented since {} ({:.0f} ms ago)", stall_count_,
+                   WallClock(sample.now - sample.last_swap),
+                   Seconds(sample.now - sample.last_swap) * 1000.0);
+    }
     if (boost_ == Boost::kIdle && config.stall_boost > 1.0) {
       // An idle boost is running; the stall keeps it until the stall ends.
       boost_ = Boost::kStall;
@@ -202,6 +206,11 @@ f64 LoadBoostPolicy::Update(const Sample& sample, const Config& config) {
     }
   } else if (in_stall_ && sample.last_swap != stall_last_swap_) {
     in_stall_ = false;
+    if (config.log_stalls) {
+      REXKRNL_WARN("[stall] #{} END at {}: {:.0f} ms without a frame", stall_count_,
+                   WallClock(sample.now - sample.last_swap),
+                   Seconds(sample.last_swap - stall_last_swap_) * 1000.0);
+    }
     if (boost_ == Boost::kStall) {
       EndBoost("stall ended", sample.now);
     }
@@ -218,14 +227,14 @@ f64 LoadBoostPolicy::Update(const Sample& sample, const Config& config) {
 LoadBoost::LoadBoost(RuntimeSettings& settings)
     : settings_(settings), idle_thread_(settings.idle_boost_thread.Get()) {
   on_change_ = Bind(
-      [this](const bool& faster_loading, const bool& load_timer) {
+      [this](const bool& faster_loading, const bool& load_timer, const bool& load_profile) {
         {
           std::lock_guard lock(mutex_);
-          on_.store(faster_loading || load_timer, std::memory_order_relaxed);
+          on_.store(faster_loading || load_timer || load_profile, std::memory_order_relaxed);
         }
         wake_.notify_all();
       },
-      settings.faster_loading, settings.load_timer);
+      settings.faster_loading, settings.load_timer, settings.diag_load_profile);
   thread_ = platform::Spawn("Load Boost", [this](const std::stop_token& stop) { Run(stop); });
 }
 
@@ -237,6 +246,7 @@ void LoadBoost::Run(const std::stop_token& stop) {
     f64 scalar = 1.0;
     if (IsActive()) {
       const bool boosts = settings_.faster_loading.Get();
+      const bool profile = settings_.diag_load_profile.Get();
       scalar = policy_.Update(
           {
               .now = now,
@@ -252,10 +262,14 @@ void LoadBoost::Run(const std::stop_token& stop) {
               .stall_boost_max = std::chrono::seconds(settings_.stall_boost_max_s.Get()),
               .load_timer_start_mb = settings_.load_timer_start_mb.Get(),
               .load_timer_quiet = std::chrono::seconds(settings_.load_timer_quiet_s.Get()),
-              .log_progress = settings_.load_timer.Get(),
+              .diag_stall = std::chrono::milliseconds(settings_.diag_stall_ms.Get()),
+              .log_progress = settings_.load_timer.Get() || profile,
+              .log_stalls = profile,
           });
+      stall_.store(policy_.GetStall(), std::memory_order_relaxed);
     } else {
       policy_.Stop(now);
+      stall_.store(0, std::memory_order_relaxed);
       if (applied == 1.0) {
         // Swaps are not noted from here on, and the old one would look like a stall later.
         last_swap_.store(0, std::memory_order_relaxed);

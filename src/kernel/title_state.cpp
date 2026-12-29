@@ -486,6 +486,7 @@ void TitleState::Shutdown() {
   if (!setup_complete_ && !memory_) {
     return;
   }
+  load_profiler_.reset();
   StopThreads();
   load_boost_.reset();
   const std::vector<ITitleEvents*> title_events = std::move(title_events_);
@@ -891,6 +892,8 @@ Result<void> TitleState::Launch() {
     return Err(ErrorCategory::kRuntime, "the title's main thread could not be created");
   }
   load_boost_ = std::make_unique<LoadBoost>(rex::kernel::GetRuntimeSettings());
+  load_profiler_ = std::make_unique<LoadProfiler>(
+      rex::kernel::GetRuntimeSettings(), GetThreadRegistry(), *load_boost_, func_mappings_);
   ReportTitleLaunched();
   running_ = true;
   GetThreadRegistry().FindByHandle(main_thread)->Resume();
