@@ -159,6 +159,18 @@ class XAMState : public rex::NonCopyable {
    */
   int CountInputStateCall() { return ++input_state_calls_; }
 
+  /**
+   * Remembers the buttons and triggers of a pad, so the log can leave out the reads that repeat
+   * them.
+   *
+   * @return True for the first read of the user, and when the values are not those of the last one.
+   */
+  bool NoteInputState(u32 user, u16 buttons, u8 left_trigger, u8 right_trigger) {
+    const u64 state = 1ull << 32 | static_cast<u64>(buttons) << 16 |
+                      static_cast<u64>(left_trigger) << 8 | right_trigger;
+    return noted_input_states_[user].exchange(state, std::memory_order_relaxed) != state;
+  }
+
   /** Returns true while a disc swap that XamSwapDisc started has not ended. */
   bool IsDiscSwapInProgress() const {
     std::lock_guard lock(disc_swap_mutex_);
@@ -212,6 +224,7 @@ class XAMState : public rex::NonCopyable {
   std::array<u8, 13> net_startup_params_{};
   std::atomic<int> shown_prompts_{0};
   std::atomic<int> input_state_calls_{0};
+  std::array<std::atomic<u64>, rex::hid::IInputSystem::kMaxUsers> noted_input_states_{};
   mutable std::mutex disc_swap_mutex_;
   bool disc_swap_in_progress_ = false;
   u32 disc_swap_event_ = 0;

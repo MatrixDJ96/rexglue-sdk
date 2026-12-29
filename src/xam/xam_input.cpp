@@ -98,6 +98,8 @@ u32 XamInputGetCapabilitiesEx_entry(u32 unk, u32 user_index, u32 flags,
     return kernel::X_ERROR_DEVICE_NOT_CONNECTED;
   }
   auto result = input->GetCapabilities(actual_user_index);
+  REXXAM_TRACE("XamInputGetCapabilitiesEx user={} flags=0x{:X} -> 0x{:X}", actual_user_index, flags,
+               result ? kernel::X_ERROR_SUCCESS : ToInputResult(result.error()));
   if (!result) {
     return ToInputResult(result.error());
   }
@@ -125,6 +127,13 @@ u32 XamInputGetState_entry(u32 user_index, u32 flags, GuestPtrT<X_INPUT_STATE> i
   if (!result) {
     return ToInputResult(result.error());
   }
+  const rex::hid::PadState& pad = result->state;
+  if (::rex::log::xam.IsEnabled(::rex::log::Level::kTrace) &&
+      CurrentXAM().NoteInputState(actual_user_index, pad.buttons, pad.left_trigger,
+                                  pad.right_trigger)) {
+    REXXAM_TRACE("XamInputGetState user={} changed buttons=0x{:04X} lt={} rt={}", actual_user_index,
+                 pad.buttons, pad.left_trigger, pad.right_trigger);
+  }
   if (input_state) {
     X_INPUT_STATE* out = input_state;
     *out = ToXInputState(*result);
@@ -149,7 +158,11 @@ u32 XamInputSetState_entry(u32 user_index, u32 unk, GuestPtrT<X_INPUT_VIBRATION>
   }
   const X_INPUT_VIBRATION* requested = vibration;
   auto result = input->SetVibration(actual_user_index, ToPadVibration(*requested));
-  return result ? kernel::X_ERROR_SUCCESS : ToInputResult(result.error());
+  const u32 status = result ? kernel::X_ERROR_SUCCESS : ToInputResult(result.error());
+  REXXAM_TRACE("XamInputSetState user={} l={} r={} -> 0x{:X}", actual_user_index,
+               static_cast<u32>(requested->left_motor_speed),
+               static_cast<u32>(requested->right_motor_speed), status);
+  return status;
 }
 
 namespace {
@@ -164,7 +177,11 @@ u32 GetKeystroke(u32& user, u32 flags, GuestPtrT<X_INPUT_KEYSTROKE> keystroke) {
     *out = {};
     return kernel::X_ERROR_DEVICE_NOT_CONNECTED;
   }
-  return TakeInputKeystroke(*input, user, flags, *out);
+  const u32 requested_user = user;
+  const u32 result = TakeInputKeystroke(*input, user, flags, *out);
+  REXXAM_TRACE("XamInputGetKeystroke user={} flags=0x{:X} -> 0x{:X} vk={} uni={}", requested_user,
+               flags, result, static_cast<u32>(out->virtual_key), static_cast<u32>(out->unicode));
+  return result;
 }
 
 }  // namespace
@@ -186,11 +203,10 @@ u32 XamInputGetKeystrokeEx_entry(MappedU32 user_index_ptr, u32 flags,
 i32 XamUserGetDeviceContext_entry(u32 user_index, [[maybe_unused]] u32 unk, MappedU32 out_ptr) {
   // Titles read the output as zero when the call fails.
   *out_ptr = 0;
-  if (!user_index || (user_index & 0xFF) == 0xFF) {
-    return kernel::X_E_SUCCESS;
-  } else {
-    return static_cast<i32>(kernel::X_E_DEVICE_NOT_CONNECTED);
-  }
+  const u32 result = !user_index || (user_index & 0xFF) == 0xFF ? kernel::X_E_SUCCESS
+                                                                : kernel::X_E_DEVICE_NOT_CONNECTED;
+  REXXAM_TRACE("XamUserGetDeviceContext user={} -> 0x{:X}", user_index, result);
+  return static_cast<i32>(result);
 }
 
 }  // namespace xam

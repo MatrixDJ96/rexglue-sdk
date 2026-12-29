@@ -30,6 +30,7 @@
 #endif
 
 #include <format>
+#include "xam/categories.h"
 #include "xam/xam_bodies.h"
 
 namespace rex {
@@ -101,6 +102,8 @@ u32 XamEnumerate_entry(u32 handle, u32 flags, MappedVoid buffer, [[maybe_unused]
   if (!overlapped && items_returned) {
     *items_returned = item_count;
   }
+  REXXAM_TRACE("XamEnumerate handle=0x{:08X} flags=0x{:X} -> 0x{:X}, {} items", handle, flags,
+               result, item_count);
   return result;
 }
 

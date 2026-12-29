@@ -63,6 +63,8 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
     result = kernel::X_E_INVALIDARG;
   }
   *xuid_ptr = xuid;
+  REXXAM_TRACE("XamUserGetXUID user={} mask={} xuid={:016X} -> 0x{:X}", user_index, type_mask, xuid,
+               result);
   return static_cast<i32>(result);
 }
 
@@ -74,6 +76,7 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
       signin_state = user_profile.GetSigninState();
     }
   }
+  REXXAM_TRACE("XamUserGetSigninState user={} -> {}", user_index, signin_state);
   return signin_state;
 }
 
@@ -87,13 +90,14 @@ struct X_USER_SIGNIN_INFO {
 };
 REX_STATIC_ASSERT_SIZE(X_USER_SIGNIN_INFO, 40);
 
-i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
-                               GuestPtrT<X_USER_SIGNIN_INFO> info) {
+i32 XamUserGetSigninInfo_entry(u32 user_index, u32 flags, GuestPtrT<X_USER_SIGNIN_INFO> info) {
   if (!info) {
     return static_cast<i32>(kernel::X_E_INVALIDARG);
   }
 
   std::memset(info, 0, sizeof(X_USER_SIGNIN_INFO));
+  REXXAM_TRACE("XamUserGetSigninInfo user={} flags=0x{:X} -> 0x{:X}", user_index, flags,
+               user_index ? kernel::X_E_NO_SUCH_USER : kernel::X_E_SUCCESS);
   if (user_index) {
     return static_cast<i32>(kernel::X_E_NO_SUCH_USER);
   }
@@ -111,6 +115,7 @@ u32 XamUserGetName_entry(u32 user_index, MappedString buffer, u32 buffer_len) {
   }
 
   if (user_index) {
+    REXXAM_TRACE("XamUserGetName user={} -> 0x{:X}", user_index, kernel::X_E_NO_SUCH_USER);
     return kernel::X_E_NO_SUCH_USER;
   }
 
@@ -250,8 +255,12 @@ u32 XamUserReadProfileSettings_entry(u32 title_id, u32 user_index, u32 xuid_coun
                                      u32 setting_count, MappedU32 setting_ids,
                                      MappedU32 buffer_size_ptr, MappedVoid buffer_ptr,
                                      GuestPtrT<kernel::XOVERLAPPED> overlapped) {
-  return XamUserReadProfileSettingsEx(title_id, user_index, xuid_count, xuids, setting_count,
-                                      setting_ids, 0, buffer_size_ptr, buffer_ptr, overlapped);
+  const u32 result =
+      XamUserReadProfileSettingsEx(title_id, user_index, xuid_count, xuids, setting_count,
+                                   setting_ids, 0, buffer_size_ptr, buffer_ptr, overlapped);
+  REXXAM_TRACE("XamUserReadProfileSettings title=0x{:08X} user={} xuids={} settings={} -> 0x{:X}",
+               title_id, user_index, xuid_count, setting_count, result);
+  return result;
 }
 
 u32 XamUserReadProfileSettingsEx_entry(u32 title_id, u32 user_index, u32 xuid_count,
@@ -326,20 +335,22 @@ u32 XamUserWriteProfileSettings_entry([[maybe_unused]] u32 title_id, u32 user_in
   return kernel::X_ERROR_SUCCESS;
 }
 
-u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, MappedU32 out_value) {
+u32 XamUserCheckPrivilege_entry(u32 user_index, u32 mask, MappedU32 out_value) {
+  u32 result = kernel::X_ERROR_SUCCESS;
   // 0xFF is XUSER_INDEX_ANY.
   if (user_index != 0xFF) {
     if (user_index >= 4) {
-      return kernel::X_ERROR_INVALID_PARAMETER;
-    }
-
-    if (user_index) {
-      return kernel::X_ERROR_NO_SUCH_USER;
+      result = kernel::X_ERROR_INVALID_PARAMETER;
+    } else if (user_index) {
+      result = kernel::X_ERROR_NO_SUCH_USER;
     }
   }
 
-  *out_value = 0;
-  return kernel::X_ERROR_SUCCESS;
+  if (result == kernel::X_ERROR_SUCCESS) {
+    *out_value = 0;
+  }
+  REXXAM_TRACE("XamUserCheckPrivilege user={} mask=0x{:X} -> 0x{:X}", user_index, mask, result);
+  return result;
 }
 
 u32 XamUserContentRestrictionGetFlags_entry(u32 user_index, MappedU32 out_flags) {
@@ -390,8 +401,7 @@ u32 XamUserGetMembershipTier_entry(u32 user_index) {
   return 6;
 }
 
-u32 XamUserAreUsersFriends_entry(u32 user_index, [[maybe_unused]] u32 unk1,
-                                 [[maybe_unused]] u32 unk2, MappedU32 out_value,
+u32 XamUserAreUsersFriends_entry(u32 user_index, u32 unk1, u32 unk2, MappedU32 out_value,
                                  u32 overlapped_ptr) {
   u32 are_friends = 0;
   kernel::X_RESULT result;
@@ -412,6 +422,8 @@ u32 XamUserAreUsersFriends_entry(u32 user_index, [[maybe_unused]] u32 unk1,
     }
   }
 
+  REXXAM_TRACE("XamUserAreUsersFriends user={} u1=0x{:X} u2=0x{:X} -> 0x{:X}", user_index, unk1,
+               unk2, result);
   if (out_value) {
     REX_ASSERT(!overlapped_ptr);
     *out_value = result == kernel::X_ERROR_SUCCESS ? are_friends : 0;
