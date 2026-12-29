@@ -266,8 +266,8 @@ u32 NtOpenFile_entry(MappedU32 handle_out, u32 desired_access,
 }
 
 /**
- * Reads from a file, at the current position when byte_offset_ptr is null. Bit 0 of the APC
- * routine is masked off.
+ * Reads from a file, at the current position when byte_offset_ptr is null or holds -2. Bit 0 of
+ * the APC routine is masked off.
  *
  * @param event_handle The event to signal on completion, or 0.
  * @param apc_routine_ptr The APC routine to queue on completion.

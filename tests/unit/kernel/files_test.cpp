@@ -1661,6 +1661,95 @@ REX_TEST_CASE("files: an unbuffered async scatter read returns pending", "[kerne
   });
 }
 
+REX_TEST_CASE("files: a transfer starts at its offset and leaves the position at its end",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "o.bin", 0); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = OpenScratch(c, "scratch:\\o.bin", 0x20);
+    REQUIRE(handle != 0);
+    auto file = c.GetRuntime().GetObjectTable().Get<rex::kernel::FileObject>(handle);
+    REQUIRE(file);
+    CHECK(WriteAt(c, handle, FillBytes(c, 16, 0), 16, 0) == 0);
+    const u32 block = c.Alloc(8);
+    const u32 buffer = c.Alloc(8);
+    const u32 current = c.AllocQuad(-2);
+
+    CHECK(ReadAt(c, handle, buffer, 4, 8) == 0);
+    CHECK(file->GetPosition() == 12);
+    CHECK(ReadAt(c, handle, buffer, 4, 0) == 0);
+    CHECK(c.Load32(buffer) == 0x00010203);
+    CHECK(file->GetPosition() == 4);
+    CHECK(c.Kernel("NtReadFile", {handle, 0, 0, 0, block, buffer, 4, 0}) == 0);
+    CHECK(c.Load32(buffer) == 0x04050607);
+    CHECK(c.Kernel("NtReadFile", {handle, 0, 0, 0, block, buffer, 4, current}) == 0);
+    CHECK(c.Load32(buffer) == 0x08090A0B);
+    CHECK(file->GetPosition() == 12);
+
+    CHECK(c.Kernel("NtReadFile", {handle, 0, 0, 0, block, buffer, 8, c.AllocQuad(14)}) == 0);
+    CHECK(c.Load32(block + 4) == 2);
+    CHECK(file->GetPosition() == 16);
+    CHECK(ReadAt(c, handle, buffer, 4, 4) == 0);
+    CHECK(ReadAt(c, handle, buffer, 4, 16) == rex::kernel::X_STATUS_END_OF_FILE);
+    CHECK(file->GetPosition() == 8);
+
+    const u32 data = FillBytes(c, 4, 0x10);
+    CHECK(WriteAt(c, handle, data, 4, 0) == 0);
+    CHECK(file->GetPosition() == 4);
+    CHECK(c.Kernel("NtWriteFile", {handle, 0, 0, 0, block, data, 4, 0}) == 0);
+    CHECK(c.Kernel("NtWriteFile", {handle, 0, 0, 0, block, data, 4, current}) == 0);
+    CHECK(file->GetPosition() == 12);
+    for (const u32 offset : {0u, 4u, 8u}) {
+      CHECK(ReadAt(c, handle, buffer, 4, offset) == 0);
+      CHECK(c.Load32(buffer) == 0x10111213);
+    }
+    CHECK(ReadAt(c, handle, buffer, 4, 12) == 0);
+    CHECK(c.Load32(buffer) == 0x0C0D0E0F);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("files: a scatter read starts at its offset and leaves the position at its end",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "g.bin", 0); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kPage = 4096;
+    const u32 handle = OpenScratch(c, "scratch:\\g.bin", 0x20);
+    REQUIRE(handle != 0);
+    auto file = c.GetRuntime().GetObjectTable().Get<rex::kernel::FileObject>(handle);
+    REQUIRE(file);
+    const u32 buffers[] = {c.Alloc(kPage), c.Alloc(kPage)};
+    for (u32 page = 0; page < 3; ++page) {
+      c.Store32(buffers[0], page + 1);
+      CHECK(WriteAt(c, handle, buffers[0], kPage, page * kPage) == 0);
+    }
+    const u32 segments = c.Alloc(8);
+    c.Store32(segments, buffers[0]);
+    c.Store32(segments + 4, buffers[1]);
+    const u32 block = c.Alloc(8);
+    constexpr u32 kLength = kPage + 100;
+
+    // The position each read starts from, its offset pointer and the page it must begin with.
+    const std::array<u32, 3> cases[] = {
+        {2 * kPage, c.AllocQuad(0), 0},
+        {0, c.AllocQuad(kPage), 1},
+        {kPage, 0, 1},
+        {kPage, c.AllocQuad(-2), 1},
+    };
+    for (const auto& [position, offset_ptr, page] : cases) {
+      file->SetPosition(position);
+      CHECK(c.Kernel("NtReadFileScatter",
+                     {handle, 0, 0, 0, block, segments, kLength, offset_ptr}) == 0);
+      CHECK(c.Load32(block + 4) == kLength);
+      CHECK(c.Load32(buffers[0]) == page + 1);
+      CHECK(c.Load32(buffers[1]) == page + 2);
+      CHECK(file->GetPosition() == page * kPage + kLength);
+    }
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
 REX_TEST_CASE("files: an unbuffered async read still queues its APC", "[kernel][files][apc]") {
   KernelFixture fixture(
       [](const std::filesystem::path& root) { WriteScratch(root, "ua.bin", 1024); });

@@ -108,7 +108,7 @@ class IOpenedFile {
   /**
    * Reads into guest memory and notifies the IO completion ports of the file.
    *
-   * @param byte_offset The file offset, or the maximum value to read at the current position.
+   * @param byte_offset The file offset, or -1 or -2 to read at the current position.
    * @param out_bytes_read Receives the bytes read, may be null.
    * @param apc_context The context reported to the completion ports.
    * @param notify_completion False to skip the completion ports and the async event.
@@ -119,7 +119,7 @@ class IOpenedFile {
   /**
    * Writes from guest memory and notifies the IO completion ports of the file.
    *
-   * @param byte_offset The file offset, or the maximum value to write at the current position.
+   * @param byte_offset The file offset, or -1 or -2 to write at the current position.
    * @param out_bytes_written Receives the bytes written, may be null.
    * @param apc_context The context reported to the completion ports.
    */
@@ -192,7 +192,7 @@ struct FileObject : IOpenedFile {
    * Reads into the page sized segments of a guest segment array.
    *
    * @param segments_address The guest address of the segment array.
-   * @param byte_offset The file offset, or the maximum value to read at the current position.
+   * @param byte_offset The file offset, or -1 or -2 to read at the current position.
    * @param out_bytes_read Receives the bytes read, may be null.
    * @param apc_context The context reported to the completion ports.
    * @return The status of the first failed read, otherwise X_STATUS_SUCCESS.
@@ -203,7 +203,7 @@ struct FileObject : IOpenedFile {
   /**
    * Reads into guest memory and notifies the IO completion ports of the file.
    *
-   * @param byte_offset The file offset, or the maximum value to read at the current position.
+   * @param byte_offset The file offset, or -1 or -2 to read at the current position.
    * @param out_bytes_read Receives the bytes read, may be null.
    * @param apc_context The context reported to the completion ports.
    * @param notify_completion False to skip the completion ports and the async event.
@@ -221,7 +221,7 @@ struct FileObject : IOpenedFile {
   /**
    * Writes from guest memory and notifies the IO completion ports of the file.
    *
-   * @param byte_offset The file offset, or the maximum value to write at the current position.
+   * @param byte_offset The file offset, or -1 or -2 to write at the current position.
    * @param out_bytes_written Receives the bytes written, may be null.
    * @param apc_context The context reported to the completion ports.
    */
