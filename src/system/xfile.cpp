@@ -21,6 +21,8 @@
 
 #include <span>
 
+#include "file_position.h"
+
 namespace rex::system {
 
 namespace {
@@ -55,7 +57,8 @@ XFile::XFile() : XObject(kObjectType) {
 XFile::~XFile() {
   // TODO(benvanik): signal that the file is closing?
   async_event_->Set();
-  file_->Destroy();
+  if (file_)
+    file_->Destroy();
 }
 
 uint64_t XFile::position() const {
@@ -130,10 +133,7 @@ X_STATUS XFile::Read(uint32_t buffer_guest_address, uint32_t buffer_length, uint
 X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_length,
                              uint64_t byte_offset, uint32_t* out_bytes_read, uint32_t apc_context,
                              bool notify_completion) {
-  if (byte_offset == uint64_t(-1)) {
-    // Read from current position.
-    byte_offset = position_;
-  }
+  byte_offset = file_detail::ResolveOffset(byte_offset, position_);
 
   size_t bytes_read = 0;
   X_STATUS result = X_STATUS_SUCCESS;
@@ -173,14 +173,13 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
                                         memory::PageAccess::kReadWrite) {
           result = X_STATUS_ACCESS_VIOLATION;
         } else {
-          result = file_->ReadSync(
-              std::span<uint8_t>(
-                  buffer_physical_heap
-                      ? memory()->TranslatePhysical(
-                            buffer_physical_heap->GetPhysicalAddress(buffer_guest_address))
-                      : memory()->TranslateVirtual(buffer_guest_address),
-                  buffer_length),
-              size_t(byte_offset), &bytes_read);
+          auto* host_buffer =
+              buffer_physical_heap
+                  ? memory()->TranslatePhysical(
+                        buffer_physical_heap->GetPhysicalAddress(buffer_guest_address))
+                  : memory()->TranslateVirtual(buffer_guest_address);
+          result = file_->ReadSync(std::span<uint8_t>(host_buffer, buffer_length),
+                                   size_t(byte_offset), &bytes_read);
           if (XSUCCEEDED(result)) {
             if (buffer_physical_heap) {
               buffer_physical_heap->TriggerCallbacks(
@@ -189,19 +188,11 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
             }
 
             if (g_xfile_post_read_hook.fn && bytes_read) {
-              uint8_t* host_buffer =
-                  buffer_physical_heap
-                      ? memory()->TranslatePhysical(
-                            buffer_physical_heap->GetPhysicalAddress(buffer_guest_address))
-                      : memory()->TranslateVirtual(buffer_guest_address);
               g_xfile_post_read_hook.fn(path().c_str(), host_buffer, bytes_read, byte_offset,
                                         buffer_guest_address);
             }
 
-            if (byte_offset) {
-              position_ = byte_offset;
-            }
-            position_ += bytes_read;
+            position_ = file_detail::EndPosition(byte_offset, bytes_read);
           }
         }
       }
@@ -251,12 +242,8 @@ X_STATUS XFile::ReadScatter(uint32_t segments_guest_address, uint32_t length, ui
     }
 
     uint32_t bytes_read = 0;
-    result = ReadInternal(
-        read_buffer, read_length,
-        byte_offset
-            ? ((byte_offset != -1 && byte_offset != -2) ? byte_offset + read_total : byte_offset)
-            : -1,
-        &bytes_read, apc_context, false);
+    const uint64_t offset = file_detail::SegmentOffset(byte_offset, read_total);
+    result = ReadInternal(read_buffer, read_length, offset, &bytes_read, apc_context, false);
 
     if (result != X_STATUS_SUCCESS) {
       break;
@@ -285,17 +272,14 @@ X_STATUS XFile::ReadScatter(uint32_t segments_guest_address, uint32_t length, ui
 X_STATUS XFile::Write(uint32_t buffer_guest_address, uint32_t buffer_length, uint64_t byte_offset,
                       uint32_t* out_bytes_written, uint32_t apc_context) {
   std::lock_guard<std::mutex> lock(file_lock_);
-  if (byte_offset == uint64_t(-1)) {
-    // Write from current position.
-    byte_offset = position_;
-  }
+  byte_offset = file_detail::ResolveOffset(byte_offset, position_);
 
   size_t bytes_written = 0;
   X_STATUS result = file_->WriteSync(
       std::span<const uint8_t>(memory()->TranslateVirtual(buffer_guest_address), buffer_length),
       size_t(byte_offset), &bytes_written);
   if (XSUCCEEDED(result)) {
-    position_ += bytes_written;
+    position_ = file_detail::EndPosition(byte_offset, bytes_written);
   }
 
   XIOCompletion::IONotification notify;
@@ -393,7 +377,7 @@ object_ref<XFile> XFile::Restore(KernelState* kernel_state, stream::ByteStream* 
 void XFile::NotifyIOCompletionPorts(XIOCompletion::IONotification& notification) {
   std::lock_guard<std::mutex> lock(completion_port_lock_);
 
-  for (auto port : completion_ports_) {
+  for (const auto& port : completion_ports_) {
     notification.key_context = port.first;
     port.second->QueueNotification(notification);
   }
