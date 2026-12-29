@@ -34,6 +34,7 @@
 #include <rex/memory/utils.h>
 #include <rex/ui/d3d12/d3d12_presenter.h>
 #include <rex/ui/d3d12/d3d12_util.h>
+#include "descriptor_table_state.h"
 
 REXCVAR_DEFINE_BOOL(d3d12_bindless, true, "GPU/D3D12", "Use bindless resources where available")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
@@ -545,6 +546,9 @@ uint64_t D3D12CommandProcessor::RequestViewBindfulDescriptors(
   ID3D12DescriptorHeap* heap = view_bindful_heap_pool_->GetLastRequestHeap();
   if (view_bindful_heap_current_ != heap) {
     view_bindful_heap_current_ = heap;
+    current_graphics_root_up_to_date_ =
+        AfterHeapChange<kRootParameter_Bindful_SharedMemoryAndEdram>(
+            current_graphics_root_up_to_date_);
     deferred_command_list_.SetDescriptorHeaps(view_bindful_heap_current_,
                                               sampler_bindful_heap_current_);
   }
@@ -729,6 +733,9 @@ uint64_t D3D12CommandProcessor::RequestSamplerBindfulDescriptors(
   ID3D12DescriptorHeap* heap = sampler_bindful_heap_pool_->GetLastRequestHeap();
   if (sampler_bindful_heap_current_ != heap) {
     sampler_bindful_heap_current_ = heap;
+    current_graphics_root_up_to_date_ =
+        AfterHeapChange<kRootParameter_Bindful_SharedMemoryAndEdram>(
+            current_graphics_root_up_to_date_);
     deferred_command_list_.SetDescriptorHeaps(view_bindful_heap_current_,
                                               sampler_bindful_heap_current_);
   }
@@ -4621,7 +4628,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
           texture_cache_bindless_sampler_map_.clear();
           deferred_command_list_.SetDescriptorHeaps(view_bindless_heap_,
                                                     sampler_bindless_heap_current_);
-          current_graphics_root_up_to_date_ &= ~(1u << kRootParameter_Bindless_SamplerHeap);
+          current_graphics_root_up_to_date_ =
+              AfterHeapChange<kRootParameter_Bindless_SharedMemory>(
+                  current_graphics_root_up_to_date_);
         }
         bool samplers_overflowed = false;
         if (sampler_count_vertex && !cbuffer_binding_descriptor_indices_vertex_.up_to_date) {

@@ -14,6 +14,7 @@ add_executable(unit_tests
     core/vfs_overwrite_test.cpp
     graphics/completed_queries_test.cpp
     graphics/hdr_output_test.cpp
+    graphics/descriptor_table_state_test.cpp
     graphics/edram_dump_dispatch_test.cpp
     graphics/vertex_buffer_request_batch_test.cpp
     graphics/index_buffer_binding_test.cpp
