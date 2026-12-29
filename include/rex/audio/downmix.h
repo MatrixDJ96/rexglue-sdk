@@ -10,6 +10,8 @@
  */
 #pragma once
 
+#include <cstdint>
+
 namespace rex::audio {
 
 /**
@@ -48,6 +50,17 @@ struct SurroundMix {
   float surround = 1.0f;
   float lfe = 1.0f;
 };
+
+// One coherent set of coefficients for a complete device callback.
+struct OutputMix {
+  StereoFold stereo;
+  SurroundMix surround;
+  float gain = 1.0f;
+};
+
+// The caller retains its previous coherent snapshot during a publication.
+bool TryReadOutputMix(OutputMix& snapshot, uint32_t& version);
+void SetOutputMix(const OutputMix& mix);
 
 /// Safe to call from any thread. The output stage picks the new values up on
 /// its next device callback.

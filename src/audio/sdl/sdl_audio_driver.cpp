@@ -211,9 +211,10 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
   alignas(32) float data[frame_samples_];
   // Snapshot once. A change mid-callback would split the frame across two mixes.
   const bool mute = REXCVAR_GET(audio_mute);
-  const StereoFold fold = GetStereoFold();
-  const SurroundMix mix = GetSurroundMix();
-  const float gain = GetOutputGain();
+  TryReadOutputMix(driver->output_mix_, driver->mix_version_);
+  const auto& fold = driver->output_mix_.stereo;
+  const auto& mix = driver->output_mix_.surround;
+  const float gain = driver->output_mix_.gain;
   while (additional_amount > 0) {
     int bytes = len;
     if (const float* buffer = driver->pipe_.Front()) {

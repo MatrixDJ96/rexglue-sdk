@@ -15,6 +15,7 @@
 
 #include <rex/audio/audio_driver.h>
 #include <rex/audio/clocked_audio_sink.h>
+#include <rex/audio/downmix.h>
 #include <rex/audio/sdl/frame_pipe.h>
 #include <rex/audio/sdl/gap_ramp.h>
 #include <rex/thread.h>
@@ -43,6 +44,10 @@ class SDLAudioDriver : public AudioDriver {
   bool sdl_initialized_ = false;
   std::unique_ptr<ClockedAudioSink> silent_sink_;
   uint8_t sdl_device_channels_ = 0;
+
+  // Owned by the device callback. Keep the last complete mix across updates.
+  OutputMix output_mix_{};
+  uint32_t mix_version_ = 0;
 
   static const uint32_t frame_frequency_ = 48000;
   static const uint32_t frame_channels_ = 6;

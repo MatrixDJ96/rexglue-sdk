@@ -39,6 +39,9 @@ add_executable(unit_tests
 )
 
 target_sources(unit_tests PRIVATE
+    audio/output_mix_test.cpp
+    # Exercise the internal mixer without exporting test hooks from rexruntime.
+    ${PROJECT_SOURCE_DIR}/src/audio/downmix.cpp
     graphics/vertex_fetch_validity_test.cpp
     ${PROJECT_SOURCE_DIR}/src/rexglue/ui/ui.cpp
     ${PROJECT_SOURCE_DIR}/src/rexglue/ui/progress.cpp
