@@ -270,6 +270,57 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK(shared.pages - pages_before == expected_pages);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "A run of pages that a CPU write unprotected is protected ahead",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  const rex::u32 page = rex::u32{1} << shared.PageSizeLog2();
+  constexpr rex::u32 kBlock = 0x04000000;
+  const auto fault = [&](rex::u32 index) {
+    auto lock = shared.AcquireLock();
+    shared.OnPhysicalWrite({kBlock + index * page, 4}, false);
+  };
+  const auto is_watched = [&](rex::u32 first, rex::u32 count) {
+    return title.last_watched.address == kBlock + first * page &&
+           title.last_watched.length == count * page;
+  };
+
+  SECTION("off") {
+    REQUIRE(shared.RequestRange(kBlock, 64 * page));
+    fault(8);
+    REQUIRE(shared.RequestRange(kBlock + 8 * page, page));
+    CHECK(is_watched(8, 1));
+  }
+  SECTION("on") {
+    shared.SetProtectAhead(true);
+    REQUIRE(shared.RequestRange(kBlock, 64 * page));
+    fault(8);
+    REQUIRE(shared.RequestRange(kBlock + 8 * page, page));
+    // The run ends at the block, whose other pages stay invalid.
+    CHECK(is_watched(0, 64));
+    {
+      auto lock = shared.AcquireLock();
+      CHECK_FALSE(shared.IsRangeValid(lock, kBlock, page));
+    }
+    REQUIRE(shared.RequestRange(kBlock, page));
+    CHECK(is_watched(0, 1));
+
+    // Pages protected ahead and written again before their upload turn it off for the block.
+    for (rex::u32 i = 0; i < 8; ++i) {
+      fault(20);
+      REQUIRE(shared.RequestRange(kBlock + 8 * page, page));
+    }
+    CHECK(is_watched(8, 1));
+    // Faults on uploaded pages turn it on again.
+    for (rex::u32 i = 0; i < 32; ++i) {
+      fault(8);
+      REQUIRE(shared.RequestRange(kBlock + 8 * page, page));
+    }
+    CHECK(is_watched(0, 64));
+  }
+}
+
 REX_TEST_CASE_METHOD(Fixture,
                      "GPU written data in a read only range stays valid until a CPU write after a "
                      "protect to read write",

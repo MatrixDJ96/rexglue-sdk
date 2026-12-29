@@ -36,6 +36,7 @@ bool D3D12SharedMemory::Initialize() {
   SetExactWriteInvalidation(command_processor_.GetXenosSettings().exact_write_invalidation.Get());
   SetSkipUnchangedUploads(
       command_processor_.GetXenosSettings().shared_memory_skip_unchanged_uploads.Get());
+  SetProtectAhead(command_processor_.GetXenosSettings().shared_memory_protect_ahead.Get());
   InitializeCommon();
 
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();

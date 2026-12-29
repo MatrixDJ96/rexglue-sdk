@@ -146,6 +146,13 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   void SetSkipUnchangedUploads(bool skip);
 
   /**
+   * After a CPU write made a run of pages writable again, protect the whole run when the first part
+   * of it is uploaded, instead of one piece per upload. Blocks the title keeps writing before their
+   * upload fall back to piecewise protection by themselves. Called before the first request.
+   */
+  void SetProtectAhead(bool protect_ahead);
+
+  /**
    * Gets the combined fingerprint of the pages covering [start, start + length). Command processor
    * thread only.
    *
@@ -307,6 +314,16 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   std::vector<u64> system_page_flags_valid_;
   std::vector<u64> system_page_flags_valid_and_gpu_written_;
   u32 num_system_page_flags_ = 0;
+  /**
+   * Pages made writable again by a CPU write and not protected since. Empty while SetProtectAhead
+   * is off.
+   */
+  std::vector<u64> system_page_flags_unprotected_;
+  /**
+   * Per 64-page block, a score of the write faults on pages that were protected ahead of their
+   * upload. Bit 7 set: protecting ahead is off for the block.
+   */
+  std::vector<u8> protect_ahead_block_scores_;
 
   struct GlobalWatch {
     GlobalWatchCallback callback;

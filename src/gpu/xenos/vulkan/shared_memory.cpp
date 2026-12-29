@@ -42,6 +42,7 @@ bool VulkanSharedMemory::Initialize() {
   SetExactWriteInvalidation(command_processor_.GetXenosSettings().exact_write_invalidation.Get());
   SetSkipUnchangedUploads(
       command_processor_.GetXenosSettings().shared_memory_skip_unchanged_uploads.Get());
+  SetProtectAhead(command_processor_.GetXenosSettings().shared_memory_protect_ahead.Get());
   InitializeCommon();
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();

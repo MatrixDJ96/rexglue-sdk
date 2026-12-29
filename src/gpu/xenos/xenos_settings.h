@@ -151,6 +151,12 @@ class XenosSettings : public SettingOwner {
               "what was last uploaded and skip the copy for unchanged pages (and the reload of "
               "textures whose pages are all unchanged)",
               kRequiresRestart);
+  REX_SETTING(bool, shared_memory_protect_ahead, true,
+              "After a CPU write made a run of pages writable again, protect the whole run when "
+              "the first part of it is uploaded, instead of one piece per upload (several times "
+              "fewer mprotect calls per frame). Blocks the game keeps writing while the GPU "
+              "thread reads them fall back to piecewise protection by themselves",
+              kRequiresRestart);
   REX_SETTING(u32, wait_reg_mem_poll_us, 1000,
               "Longest sleep, in microseconds, between polls while a WAIT_REG_MEM packet waits. A "
               "long sleep makes the GPU command thread oversleep the counter it waits for (the "

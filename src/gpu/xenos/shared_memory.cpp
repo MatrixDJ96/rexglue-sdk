@@ -132,6 +132,13 @@ void SharedMemory::SetSkipUnchangedUploads(bool skip) {
   page_content_hashes_.assign(skip ? kBufferSize >> page_size_log2_ : 0, 0);
 }
 
+void SharedMemory::SetProtectAhead(bool protect_ahead) {
+  const size_t block_count = protect_ahead ? ((kBufferSize >> page_size_log2_) + 63) / 64 : 0;
+  auto lock = AcquireLock();
+  system_page_flags_unprotected_.assign(block_count, 0);
+  protect_ahead_block_scores_.assign(block_count, 0);
+}
+
 bool SharedMemory::GetRangeContentHash(u32 start, u32 length, u64& hash_out) const {
   if (!length || start >= kBufferSize || page_content_hashes_.empty()) {
     return false;
@@ -470,6 +477,8 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
   u32 valid_page_last = last >> page_size_log2_;
   u32 valid_block_first = valid_page_first >> 6;
   u32 valid_block_last = valid_page_last >> 6;
+  u32 protect_page_first = valid_page_first;
+  u32 protect_page_last = valid_page_last;
 
   if (written_by_gpu && !page_content_hashes_.empty()) {
     // The GPU copy no longer holds the data last uploaded.
@@ -491,12 +500,41 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
       StoreBits(system_page_flags_valid_[i], system_page_flags_valid_[i] | valid_bits);
       u64& gpu_written = system_page_flags_valid_and_gpu_written_[i];
       gpu_written = written_by_gpu ? (gpu_written | valid_bits) : (gpu_written & ~valid_bits);
+      if (!system_page_flags_unprotected_.empty()) {
+        system_page_flags_unprotected_[i] &= ~valid_bits;
+      }
+    }
+
+    // Protect the rest of the run a CPU write unprotected along with this part: the other pages
+    // stay invalid, and are uploaded when requested without another protection call. (A CPU write
+    // to one of them before that costs one wasted fault, see the scores in OnPhysicalWrite.)
+    if (!written_by_gpu && !system_page_flags_unprotected_.empty()) {
+      const auto take_unprotected = [&](u32 page) {
+        u64& flags = system_page_flags_unprotected_[page >> 6];
+        const u64 bit = u64{1} << (page & 63);
+        if (!(flags & bit) || (protect_ahead_block_scores_[page >> 6] & 0x80)) {
+          return false;
+        }
+        flags &= ~bit;
+        return true;
+      };
+      const u32 page_count = num_system_page_flags_ << 6;
+      for (u32 n = 0; n < 64 && protect_page_first && take_unprotected(protect_page_first - 1);
+           ++n) {
+        --protect_page_first;
+      }
+      for (u32 n = 0;
+           n < 64 && protect_page_last + 1 < page_count && take_unprotected(protect_page_last + 1);
+           ++n) {
+        ++protect_page_last;
+      }
     }
   }
 
   if (write_listener_registered_) {
-    write_watch_.WatchPhysicalWrites({valid_page_first << page_size_log2_,
-                                      (valid_page_last - valid_page_first + 1) << page_size_log2_});
+    write_watch_.WatchPhysicalWrites(
+        {protect_page_first << page_size_log2_, (protect_page_last - protect_page_first + 1)
+                                                    << page_size_log2_});
   }
 }
 
@@ -728,6 +766,23 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   u32 block_first = page_first >> 6;
   u32 block_last = page_last >> 6;
 
+  // Only an access violation passes an inexact range.
+  if (!exact_range && !protect_ahead_block_scores_.empty()) {
+    // A write to a page that is not valid, yet was still protected: it was protected ahead of its
+    // upload, and the title wrote it again first. Blocks where that keeps happening stop being
+    // protected ahead until ordinary faults outnumber such ones again.
+    u8& score = protect_ahead_block_scores_[block_first];
+    const bool wasted = !(system_page_flags_valid_[block_first] & (u64{1} << (page_first & 63)));
+    u32 value = score & 0x7F;
+    if (wasted) {
+      value = std::min(value + 4, u32{0x7F});
+    } else if (value) {
+      --value;
+    }
+    const bool off = value >= 32 || ((score & 0x80) && value);
+    score = static_cast<u8>(value | (off ? 0x80 : 0));
+  }
+
   if (!exact_range && !exact_write_invalidation_) {
     if (page_first & 63) {
       u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first];
@@ -743,7 +798,6 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   }
 
   REX_PERF_INC("shared_memory_write_invalidations");
-  // Only an access violation passes an inexact range.
   if (!exact_range) {
     REX_PERF_INC("shared_memory_write_faults");
   }
@@ -757,6 +811,10 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
     }
     StoreBits(system_page_flags_valid_[i], system_page_flags_valid_[i] & ~invalidate_bits);
     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
+    if (!system_page_flags_unprotected_.empty()) {
+      // The caller makes the returned range writable.
+      system_page_flags_unprotected_[i] |= invalidate_bits;
+    }
   }
   pages_invalidated_.store(true, std::memory_order_release);
 

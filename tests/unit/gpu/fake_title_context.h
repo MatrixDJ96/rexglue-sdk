@@ -62,7 +62,7 @@ class FakeTitleContext final : public IPhysicalMemory,
     listeners.push_back(&listener);
     return ScopeGuard();
   }
-  void WatchPhysicalWrites(PhysicalRange) override {}
+  void WatchPhysicalWrites(PhysicalRange range) override { last_watched = range; }
   ScopeGuard LockWriteWatches() override {
     if (!locking_write_watches_) {
       return ScopeGuard();
@@ -95,6 +95,8 @@ class FakeTitleContext final : public IPhysicalMemory,
     return stores_;
   }
   std::vector<IPhysicalWriteListener*> listeners;
+  /** The range of the last WatchPhysicalWrites. */
+  PhysicalRange last_watched;
 
   /** Makes LockWriteWatches take a non-recursive mutex, like the kernel's lock. Off by default. */
   void SetLockingWriteWatches(bool on) { locking_write_watches_ = on; }
