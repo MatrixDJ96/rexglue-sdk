@@ -316,8 +316,25 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
 
   // Scaled resolves are watched too, to detect CPU reuse of the memory.
   // Only what was requested: a CPU write may have invalidated the other part since.
-  texture.UpdateAndWatch(GetSharedMemory().AcquireLock(), pending_load.load_base,
-                         pending_load.load_mips);
+  bool raced;
+  {
+    const ScopeGuard watch_lock = GetSharedMemory().AcquireLock();
+    texture.UpdateAndWatch(watch_lock, pending_load.load_base, pending_load.load_mips);
+    raced = (pending_load.load_base && texture.IsBaseOutdated(watch_lock)) ||
+            (pending_load.load_mips && texture.IsMipsOutdated(watch_lock));
+  }
+  if (raced) {
+    ++raced_texture_loads_;
+    // Small textures race often. Large ones, such as the glyphs of a font, are always logged.
+    if (texture_key.GetWidth() >= 256 || texture_key.GetHeight() >= 256 ||
+        raced_texture_loads_ <= 50 || raced_texture_loads_ % 1000 == 0) {
+      REXGPU_INFO(
+          "Texture written by the CPU while loading ({} so far), will load it again: base {:08X}, "
+          "{}x{}, {}",
+          raced_texture_loads_, texture_key.base_page << 12, texture_key.GetWidth(),
+          texture_key.GetHeight(), xenos::FormatInfo::Get(texture_key.format)->name);
+    }
+  }
   texture.LogAction("Loaded");
 
   return true;

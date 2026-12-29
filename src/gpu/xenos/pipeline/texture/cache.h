@@ -645,6 +645,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   /** Set by a memory watch, forcing a recheck of textures regardless of fetch constant changes. */
   std::atomic<bool> texture_became_outdated_{false};
 
+  /** Loads during which the CPU wrote to the memory of the texture, for the log. */
+  u64 raced_texture_loads_ = 0;
+
   std::array<TextureBinding, xenos::kTextureFetchConstantCount> texture_bindings_;
   u32 texture_bindings_in_sync_ = 0;
   /** Bindings to check for outdated textures at their next use. */
