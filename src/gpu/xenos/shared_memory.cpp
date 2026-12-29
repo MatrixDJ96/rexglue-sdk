@@ -308,6 +308,38 @@ void SharedMemory::UnwatchMemoryRange(const ScopeGuard&, WatchHandle handle) {
   UnlinkWatchRange(reinterpret_cast<WatchRange*>(handle));
 }
 
+void SharedMemory::InvalidateWatchesInRange(u32 start, u32 length) {
+  if (length == 0 || start >= kBufferSize) {
+    return;
+  }
+  length = std::min(length, kBufferSize - start);
+  FireWatches(start >> page_size_log2_, (start + length - 1) >> page_size_log2_, true);
+}
+
+void SharedMemory::ForEachWatchedRange(
+    u32 start, u32 length,
+    const std::function<void(WatchCallback callback, void* context, void* data, u64 argument)>&
+        function) const {
+  if (length == 0 || start >= kBufferSize) {
+    return;
+  }
+  length = std::min(length, kBufferSize - start);
+  const u32 page_first = start >> page_size_log2_;
+  const u32 page_last = (start + length - 1) >> page_size_log2_;
+  const u32 bucket_first = start >> kWatchBucketSizeLog2;
+  const u32 bucket_last = (start + length - 1) >> kWatchBucketSizeLog2;
+  auto lock = AcquireLock();
+  for (u32 i = bucket_first; i <= bucket_last; ++i) {
+    for (const WatchNode* node = watch_buckets_[i]; node; node = node->bucket_node_next) {
+      const WatchRange* range = node->range;
+      if (page_first <= range->page_last && page_last >= range->page_first) {
+        function(range->callback, range->callback_context, range->callback_data,
+                 range->callback_argument);
+      }
+    }
+  }
+}
+
 void SharedMemory::FireWatches(u32 page_first, u32 page_last, bool invalidated_by_gpu) {
   auto lock = AcquireLock();
   FireWatchesLocked(page_first, page_last, invalidated_by_gpu);

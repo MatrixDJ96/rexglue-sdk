@@ -4354,7 +4354,7 @@ bool VulkanCommandProcessor::IssueCopy() {
           register_file_->values[std::to_underlying(xenos::Register::RB_COPY_DEST_BASE)])) {
     u32 written_address, written_length;
     return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                         written_address, written_length);
+                                         written_address, written_length, false);
   }
 
   return IssueCopyReadbackResolvePath();
@@ -4367,7 +4367,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
 
   u32 written_address, written_length;
   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length)) {
+                                     written_address, written_length, true)) {
     return false;
   }
 

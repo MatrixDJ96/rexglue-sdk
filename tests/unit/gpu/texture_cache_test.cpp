@@ -11,6 +11,8 @@
 
 #include "rex_test.h"
 
+#include <vector>
+
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -317,4 +319,151 @@ REX_TEST_CASE_METHOD(Fixture, "A write to one of 8 bound textures updates no hos
   cache.RequestTextures(0xFF);
   CHECK(cache.binding_slots == binding_slots);
   CHECK(cache.loads == 9);
+}
+
+namespace {
+
+/** A bound and loaded 64x64 texture, and resolves of 64 pixel wide areas to its memory. */
+struct DirectResolveFixture : Fixture {
+  DirectResolveFixture() {
+    cache.direct_resolve_supported = true;
+    SetTextureFetches(registers, 1);
+    cache.RequestTextures(1);
+    REQUIRE(cache.loads == 1);
+  }
+
+  static rex::gpu::draw_state::ResolveRequest Resolve(rex::u32 address, rex::u32 height,
+                                                      bool swap = false) {
+    rex::gpu::draw_state::ResolveRequest resolve{};
+    resolve.copy_dest_base = address;
+    resolve.copy_dest_extent_start = address;
+    resolve.copy_dest_extent_length = 64 * height * 4;
+    resolve.copy_dest_info.copy_dest_format = rex::xenos::ColorFormat::k_8_8_8_8;
+    resolve.copy_dest_info.copy_dest_endian = rex::xenos::Endian128::k8in32;
+    resolve.copy_dest_info.copy_dest_swap = swap;
+    resolve.copy_dest_coordinate_info.pitch_aligned_div_32 = 64 / 32;
+    return resolve;
+  }
+
+  /** Resolves to the textures found, and to memory unless skip_memory is set. */
+  bool Run(const rex::gpu::draw_state::ResolveRequest& resolve, rex::u32 height,
+           bool skip_memory = false) {
+    if (!cache.PrepareDirectResolve(resolve, 64, height, only_targets)) {
+      return false;
+    }
+    targets = cache.GetDirectResolveTargets();
+    if (!skip_memory) {
+      cache.MarkRangeAsResolved(resolve.copy_dest_extent_start, resolve.copy_dest_extent_length);
+    }
+    cache.FinishDirectResolve(resolve, !skip_memory);
+    return true;
+  }
+
+  XenosOwner settings;
+  FakeTitleContext title{rex::test::GetTestMemory()};
+  TestSharedMemory shared{title};
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache{registers, settings, shared};
+  const rex::u32 address = TextureAddress(0);
+  bool only_targets = false;
+  std::vector<TestTextureCache::DirectResolveTarget> targets;
+};
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(DirectResolveFixture, "A direct resolve replaces the load of its texture",
+                     "[gpu][texture_cache]") {
+  bool skip_memory = false;
+  SECTION("written to memory") {}
+  SECTION("not written to memory") {
+    skip_memory = true;
+  }
+  REQUIRE(Run(Resolve(address, 64), 64, skip_memory));
+  CHECK(only_targets);
+  REQUIRE(targets.size() == 1);
+  CHECK(targets[0].texture == cache.BoundTexture(0));
+  CHECK(targets[0].width == 64);
+  CHECK(targets[0].height == 64);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 1);
+  // The CPU can still replace the contents.
+  WriteFromCpu(shared, address, 4);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 2);
+}
+
+REX_TEST_CASE_METHOD(DirectResolveFixture, "A direct resolve needs the layout of the texture",
+                     "[gpu][texture_cache]") {
+  auto resolve = Resolve(address, 64);
+  SECTION("another pitch") {
+    resolve.copy_dest_coordinate_info.pitch_aligned_div_32 = 4;
+  }
+  SECTION("another endianness") {
+    resolve.copy_dest_info.copy_dest_endian = rex::xenos::Endian128::kNone;
+  }
+  SECTION("another format") {
+    resolve.copy_dest_info.copy_dest_format = rex::xenos::ColorFormat::k_2_10_10_10;
+  }
+  SECTION("an exponent bias") {
+    resolve.copy_dest_info.copy_dest_exp_bias = 1;
+  }
+  SECTION("no texture at the address") {
+    resolve.copy_dest_base += 0x100000;
+  }
+  CHECK_FALSE(Run(resolve, 64));
+}
+
+REX_TEST_CASE_METHOD(DirectResolveFixture,
+                     "A resolve of a part needs the rest of the texture to be current",
+                     "[gpu][texture_cache]") {
+  WriteFromCpu(shared, address, 4);
+  CHECK_FALSE(Run(Resolve(address, 32), 32));
+  CHECK(Run(Resolve(address, 64), 64));
+}
+
+REX_TEST_CASE_METHOD(DirectResolveFixture,
+                     "A resolve further down continues the textures of the last one",
+                     "[gpu][texture_cache]") {
+  constexpr rex::u32 kHalfBytes = 64 * 32 * 4;
+  CHECK_FALSE(Run(Resolve(address + kHalfBytes, 32), 32));
+  REQUIRE(Run(Resolve(address, 32), 32));
+  REQUIRE(Run(Resolve(address + kHalfBytes, 32), 32));
+  REQUIRE(targets.size() == 1);
+  CHECK(targets[0].y == 32);
+  CHECK(targets[0].height == 32);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 1);
+}
+
+REX_TEST_CASE_METHOD(DirectResolveFixture,
+                     "Exchanged red and blue update the views and end with a load",
+                     "[gpu][texture_cache]") {
+  cache.binding_masks.clear();
+  // Half of the texture would keep the other order.
+  CHECK_FALSE(Run(Resolve(address, 32, true), 32));
+  REQUIRE(Run(Resolve(address, 64, true), 64));
+  CHECK(cache.BoundTexture(0)->IsRedBlueExchanged());
+  cache.RequestTextures(1);
+  CHECK(cache.binding_masks.size() == 1);
+  WriteFromCpu(shared, address, 4);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 2);
+  CHECK_FALSE(cache.BoundTexture(0)->IsRedBlueExchanged());
+  CHECK(cache.binding_masks.size() == 2);
+}
+
+REX_TEST_CASE_METHOD(DirectResolveFixture, "Another texture of the memory is loaded again",
+                     "[gpu][texture_cache]") {
+  // The same memory seen as a smaller texture with a wider pitch.
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(address, 32, 32);
+  fetch.pitch = 4;
+  SetTextureFetch(registers, 1, fetch);
+  cache.TextureFetchConstantWritten(1);
+  cache.RequestTextures(3);
+  REQUIRE(cache.loads == 2);
+  REQUIRE(Run(Resolve(address, 64), 64, true));
+  CHECK_FALSE(only_targets);
+  CHECK(targets.size() == 1);
+  cache.RequestTextures(3);
+  CHECK(cache.loads == 3);
 }

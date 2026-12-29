@@ -76,6 +76,7 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   }
   ~TestRenderTargetCache() override { ShutdownCommon(); }
 
+  using RenderTargetCache::FindResolveSource;
   using RenderTargetCache::GetLastUpdateAccumulatedRenderTargets;
   using RenderTargetCache::GetLastUpdateTransfers;
   using RenderTargetCache::GetRenderTargetsHostMemoryUsage;
@@ -382,4 +383,61 @@ REX_TEST_CASE(
   CHECK(draw(MSAASamples::k1X, ColorRenderTargetFormat::k_2_10_10_10) != 0);
   CHECK(draw(MSAASamples::k4X, k8888) != 0);
   CHECK(draw(MSAASamples::k1X, k8888) != 0);
+}
+
+namespace {
+
+/** A resolve of a 640x256 area of color render target 0 with a 1280 pixel pitch. */
+rex::gpu::draw_state::ResolveRequest ColorResolve(u32 original_base, u32 tile_offset,
+                                                  ColorRenderTargetFormat format) {
+  rex::gpu::draw_state::ResolveRequest resolve{};
+  resolve.color_original_base = original_base;
+  resolve.color_edram_info.pitch_tiles = 16;
+  resolve.color_edram_info.base_tiles = original_base + tile_offset;
+  resolve.color_edram_info.format = static_cast<u32>(format);
+  resolve.coordinate_info.edram_offset_x_div_8 = 2;
+  resolve.coordinate_info.edram_offset_y_div_8 = 1;
+  resolve.coordinate_info.width_div_8 = 640 / 8;
+  resolve.height_div_8 = 256 / 8;
+  return resolve;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A resolve source is the one render target that owns all of it",
+              "[gpu][render_target]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  constexpr auto k8888 = ColorRenderTargetFormat::k_8_8_8_8;
+  TestRenderTargetCache::RenderTarget* render_target = fixture.DrawColor(100, k8888, 720);
+  REQUIRE(render_target != nullptr);
+
+  // 3 rows of 16 tiles and 2 tiles, of 80x16 pixels each.
+  auto resolve = ColorResolve(100, 3 * 16 + 2, k8888);
+  const auto source = cache.FindResolveSource(resolve);
+  REQUIRE(source);
+  CHECK(source->render_target == render_target);
+  CHECK(source->x == 2 * 80 + 16);
+  CHECK(source->y == 3 * 16 + 8);
+
+  SECTION("another format") {
+    CHECK_FALSE(cache.FindResolveSource(
+        ColorResolve(100, 3 * 16 + 2, ColorRenderTargetFormat::k_2_10_10_10)));
+  }
+  SECTION("another pitch") {
+    resolve.color_edram_info.pitch_tiles = 32;
+    CHECK_FALSE(cache.FindResolveSource(resolve));
+  }
+  SECTION("another sample count") {
+    resolve.color_edram_info.msaa_samples = rex::xenos::MSAASamples::k2X;
+    CHECK_FALSE(cache.FindResolveSource(resolve));
+  }
+  SECTION("past the right edge") {
+    resolve.coordinate_info.width_div_8 = 1280 / 8;
+    CHECK_FALSE(cache.FindResolveSource(resolve));
+  }
+  SECTION("a part owned by another render target") {
+    REQUIRE(fixture.DrawColor(100 + 10 * 16, ColorRenderTargetFormat::k_2_10_10_10, 16));
+    CHECK_FALSE(cache.FindResolveSource(resolve));
+  }
 }

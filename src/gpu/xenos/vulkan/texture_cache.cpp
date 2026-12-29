@@ -502,6 +502,49 @@ void VulkanTextureCache::EndFrame() {
   }
 }
 
+void VulkanTextureCache::CommitDirectResolve(const draw_state::ResolveRequest& resolve_info,
+                                             VkImage source_image,
+                                             DeferredCommandBuffer::ImageCopyMode mode,
+                                             u32 source_x, u32 source_y, bool is_memory_written) {
+  VkPipelineStageFlags dst_stage_mask;
+  VkAccessFlags dst_access_mask;
+  VkImageLayout new_layout;
+  GetTextureUsageMasks(VulkanTexture::Usage::kTransferDestination, dst_stage_mask, dst_access_mask,
+                       new_layout);
+  for (const DirectResolveTarget& target : GetDirectResolveTargets()) {
+    auto& texture = static_cast<VulkanTexture&>(*target.texture);
+    texture.MarkAsUsed();
+    VkPipelineStageFlags src_stage_mask;
+    VkAccessFlags src_access_mask;
+    VkImageLayout old_layout;
+    GetTextureUsageMasks(texture.SetUsage(VulkanTexture::Usage::kTransferDestination),
+                         src_stage_mask, src_access_mask, old_layout);
+    // Also between two writes, which may overlap.
+    command_processor_.PushImageMemoryBarrier(
+        texture.GetImage(), gpu::vulkan::objects::BuildSubresourceRange(), src_stage_mask,
+        dst_stage_mask, src_access_mask, dst_access_mask, old_layout, new_layout,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
+  }
+  command_processor_.SubmitBarriers(true);
+  for (const DirectResolveTarget& target : GetDirectResolveTargets()) {
+    VkImageCopy region = {};
+    region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.srcSubresource.layerCount = 1;
+    region.srcOffset.x = static_cast<i32>(source_x);
+    region.srcOffset.y = static_cast<i32>(source_y);
+    region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.dstSubresource.mipLevel = target.level;
+    region.dstSubresource.layerCount = 1;
+    region.dstOffset.x = static_cast<i32>(target.x);
+    region.dstOffset.y = static_cast<i32>(target.y);
+    region.extent = {target.width, target.height, 1};
+    command_processor_.GetDeferredCommandBuffer().CmdVkCopyOrResolveImage(
+        mode, source_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        static_cast<VulkanTexture*>(target.texture)->GetImage(), new_layout, region);
+  }
+  FinishDirectResolve(resolve_info, is_memory_written);
+}
+
 void VulkanTextureCache::RequestTextures(u32 used_texture_mask) {
   REX_PROFILE_SCOPE("gpu");
 
@@ -945,11 +988,12 @@ VkImageView VulkanTextureCache::RequestSwapTexture(u32& width_scaled_out, u32& h
         swizzle_component(host_swizzle, 1) == xenos::REXGPU_SWIZZLE_G &&
         swizzle_component(host_swizzle, 2) == xenos::REXGPU_SWIZZLE_R;
   }
-  VkImageView texture_view = texture->GetView(false, host_swizzle, false);
-  if (texture_view == VK_NULL_HANDLE) {
+  // The view depends on the order of red and blue, which a load may change.
+  if (!LoadTextureData(*texture)) {
     return VK_NULL_HANDLE;
   }
-  if (!LoadTextureData(*texture)) {
+  VkImageView texture_view = texture->GetView(false, host_swizzle, false);
+  if (texture_view == VK_NULL_HANDLE) {
     return VK_NULL_HANDLE;
   }
   texture->MarkAsUsed();
@@ -1804,6 +1848,10 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed, u32 host_
 
   if (!vulkan_device->GetProperties().imageViewFormatSwizzle) {
     host_swizzle = xenos::REXGPU_SWIZZLE_RGBA;
+  } else if (IsRedBlueExchanged()) {
+    // The image holds red where a load from memory would have put blue, and the other way round
+    // (see SetRedBlueExchanged).
+    host_swizzle = ExchangeRedBlueInSwizzle(host_swizzle);
   }
   view_key.host_swizzle = host_swizzle;
 
@@ -3050,6 +3098,35 @@ bool VulkanTextureCache::Initialize() {
                   std::min(16.0f, std::max(1.0f, device_properties.maxSamplerAnisotropy))))));
   } else {
     max_anisotropy_ = xenos::AnisoFilter::kDisabled;
+  }
+
+  if (GetXenosSettings().resolve_direct_to_texture.Get() && !IsDrawResolutionScaled()) {
+    struct DirectResolveFormat {
+      xenos::TextureFormat guest_format;
+      VkFormat host_format;
+      VkFormatFeatureFlags needed_features;
+    };
+    // Direct resolves (resolve_direct_to_texture) copy or blit into the textures of these formats.
+    // The float ones are written by the render target cache's conversion shader, then copied
+    // (resolve_direct_hdr_depth).
+    static constexpr DirectResolveFormat kDirectResolveFormats[] = {
+        {xenos::TextureFormat::k_8_8_8_8, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_FEATURE_BLIT_DST_BIT},
+        {xenos::TextureFormat::k_2_10_10_10, VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_FORMAT_FEATURE_BLIT_DST_BIT},
+        {xenos::TextureFormat::k_1_5_5_5, VK_FORMAT_A1R5G5B5_UNORM_PACK16,
+         VK_FORMAT_FEATURE_BLIT_DST_BIT},
+        {xenos::TextureFormat::k_16_16_16_16_FLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, 0},
+        {xenos::TextureFormat::k_24_8_FLOAT, VK_FORMAT_R32_SFLOAT, 0},
+    };
+    for (const DirectResolveFormat& format : kDirectResolveFormats) {
+      const u32 guest_format = static_cast<u32>(format.guest_format);
+      VkFormatProperties properties;
+      ifn.vkGetPhysicalDeviceFormatProperties(physical_device, format.host_format, &properties);
+      if (host_formats_[guest_format].format_unsigned.format == format.host_format &&
+          (properties.optimalTilingFeatures & format.needed_features) == format.needed_features) {
+        direct_resolve_formats_ |= u64{1} << guest_format;
+      }
+    }
   }
 
   return true;

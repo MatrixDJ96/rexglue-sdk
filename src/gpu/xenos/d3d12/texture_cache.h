@@ -214,6 +214,24 @@ class D3D12TextureCache final : public TextureCache {
                                      u32* width_unscaled_out = nullptr,
                                      u32* height_unscaled_out = nullptr);
 
+  /**
+   * Direct resolves (resolve_direct_to_texture): instead of going through the EDRAM buffer, guest
+   * memory and a texture load, a resolve is copied straight into the host textures whose data it
+   * replaces.
+   *
+   * Copies the rectangle at source_x, source_y of the source to the textures that
+   * PrepareDirectResolve selected and makes them up to date. The source must be in the copy source
+   * state, or, if resolve_format is not DXGI_FORMAT_UNKNOWN, in the resolve source state, its
+   * barrier pushed.
+   *
+   * @param resolve_format The format to average the samples of a multisampled source in, or
+   *                       DXGI_FORMAT_UNKNOWN for a copy.
+   * @param is_memory_written See FinishDirectResolve.
+   */
+  void CommitDirectResolve(const draw_state::ResolveRequest& resolve_info, ID3D12Resource* source,
+                           DXGI_FORMAT resolve_format, u32 source_x, u32 source_y,
+                           bool is_memory_written);
+
  protected:
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
   bool IsScaledResolveSupportedForFormat(TextureKey key) const override;
@@ -229,6 +247,8 @@ class D3D12TextureCache final : public TextureCache {
                                              bool load_mips) override;
 
   void UpdateHostTextureBindings(u32 fetch_constant_mask) override;
+
+  bool IsDirectResolveFormat(xenos::TextureFormat format) const override;
 
  private:
   struct HostFormat {
@@ -404,6 +424,8 @@ class D3D12TextureCache final : public TextureCache {
     }
   }
 
+  /** The host swizzle that the descriptors of the texture of the binding use. */
+  static u32 GetBindingDescriptorHostSwizzle(const TextureBinding& binding);
   /**
    * Returns the index of an existing or new descriptor, cached for bindful or global for bindless,
    * or UINT32_MAX if creation failed.
