@@ -54,6 +54,7 @@ struct DXBCOptions {
   bool use_switch = true;
   bool fuzzy_alpha_epsilon = false;
   bool scaled_texture_offsets = true;
+  bool clamp_relative_float_constants = true;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {

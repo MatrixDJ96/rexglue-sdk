@@ -81,6 +81,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.use_switch = settings.dxbc_switch.Get();
   options.fuzzy_alpha_epsilon = settings.use_fuzzy_alpha_epsilon.Get();
   options.scaled_texture_offsets = settings.draw_resolution_scaled_texture_offsets.Get();
+  options.clamp_relative_float_constants = settings.dxbc_clamp_relative_float_constants.Get();
   return options;
 }
 

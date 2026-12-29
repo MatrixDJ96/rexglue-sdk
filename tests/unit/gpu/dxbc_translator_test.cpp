@@ -206,3 +206,37 @@ REX_TEST_CASE("A signed integer memexport adds the rounding bias to the value it
   }
   CHECK(biases != 0);
 }
+
+REX_TEST_CASE("A relative float constant index is clamped to the constants in DXBC", "[gpu]") {
+  using rex::gpu::dxbc::Opcode;
+  XenosOwner settings;
+  // exec_end of max r1, c[5 + a0], r0.
+  constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
+  constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax);
+  std::vector<u32> ucode(6);
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = 1 | (0b1111 << 16);
+  ucode[4] = (u32{1} << 29) | (u32{1} << 31);
+  ucode[5] = (5 << 16) | (kMax << 24) | (u32{1} << 29) | (u32{1} << 30);
+  for (rex::xenos::ShaderType type :
+       {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    const rex::test::DXBCShaderStats stats =
+        rex::test::WalkDXBCShader(rex::test::TranslateDXBC(ucode, type, false, settings));
+    REQUIRE(stats.found);
+    REQUIRE(rex::test::CountOpcodeWithImmediate(stats, Opcode::kIMin, 255) == 1);
+    size_t clamp = 1;
+    while (stats.sequence[clamp] != u32{std::to_underlying(Opcode::kIMin)} ||
+           rex::test::InstructionDwords(stats, clamp).back() != 255) {
+      ++clamp;
+    }
+    // A negative index becomes 0 in the same component first.
+    REQUIRE(stats.sequence[clamp - 1] == u32{std::to_underlying(Opcode::kIMax)});
+    const auto max = rex::test::InstructionDwords(stats, clamp - 1);
+    CHECK(max.back() == 0);
+    const auto index =
+        rex::test::DecodeDXBCTempComponent(rex::test::InstructionDwords(stats, clamp), 1);
+    REQUIRE(index);
+    CHECK(rex::test::DecodeDXBCTempComponent(max, 1) == index);
+  }
+}

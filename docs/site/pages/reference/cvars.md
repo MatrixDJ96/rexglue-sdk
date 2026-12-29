@@ -350,6 +350,7 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 | `gpu.d3d12.native_stencil_value_output` | `bool` | `true` |  | Use native stencil value output. |
 | `gpu.d3d12.use_fuzzy_alpha_epsilon` | `bool` | `false` |  | Compare alpha test values approximately, which prevents flickering on NVIDIA graphics cards. |
 | `gpu.d3d12.dxbc_switch` | `bool` | `true` |  | Use switch statements in DXBC. |
+| `gpu.d3d12.dxbc_clamp_relative_float_constants` | `bool` | `true` | requires restart | Clamp the index of a float constant that a shader addresses relatively to 0 to 255. Without it an index out of range reads outside the constant buffer, which hangs AMD GPUs. |
 | `gpu.d3d12.dxbc_source_map` | `bool` | `false` |  | Generate source maps for DXBC. |
 | `gpu.d3d12.draw_resolution_scaled_texture_offsets` | `bool` | `true` |  | Scale texture offsets with the draw resolution. |
 | `gpu.d3d12.native_stencil_value_output_intel` | `bool` | `false` |  | Use native stencil value output on Intel graphics. |

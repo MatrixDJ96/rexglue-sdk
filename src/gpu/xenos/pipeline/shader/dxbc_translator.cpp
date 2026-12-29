@@ -1087,6 +1087,27 @@ dxbc::Src DXBCShaderTranslator::LoadOperand(const InstructionOperand& operand,
         index.index = float_constant_index;
       } else {
         REX_ASSERT(constant_register_map.float_dynamic_addressing);
+        if (options_.clamp_relative_float_constants) {
+          // Clamp a0/aL + N to the 256 float constants. The float constant
+          // buffer is a root CBV, which has no bounds checking, and the index
+          // can go out of range (a0 is only clamped to [-256, 255]). A negative
+          // index makes a negative 32-bit byte offset, which AMD hardware adds
+          // to the buffer base as unsigned - base + 4 GB - n, an unmapped
+          // address - so the GPU page faults and the device is removed with
+          // DEVICE_HUNG (seen in Fable II's trail effect on RDNA 3 and 4).
+          const u32 index_temp = PushSystemTemp();
+          temp_pushed_out = true;
+          const dxbc::Dest index_dest(dxbc::Dest::R(index_temp, 0b0001));
+          const dxbc::Src index_src(dxbc::Src::R(index_temp, dxbc::Src::kXXXX));
+          const dxbc::Src relative_src =
+              operand.storage_addressing_mode == InstructionStorageAddressingMode::kLoopRelative
+                  ? dxbc::Src::R(system_temp_al_, dxbc::Src::kXXXX)
+                  : dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kWWWW);
+          a_.OpIAdd(index_dest, relative_src, dxbc::Src::LU(operand.storage_index));
+          a_.OpIMax(index_dest, index_src, dxbc::Src::LI(0));
+          a_.OpIMin(index_dest, index_src, dxbc::Src::LI(255));
+          index = dxbc::Index(index_temp, 0);
+        }
       }
       src = dxbc::Src::CB(cbuffer_index_float_constants_,
                           std::to_underlying(CbufferRegister::kFloatConstants), index);
