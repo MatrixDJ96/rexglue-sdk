@@ -332,7 +332,9 @@ u32 Clock::ScaleGuestDurationMillis(u32 guest_ms) {
   } else if (!guest_ms) {
     return 0;
   }
-  u64 scaled_ms = static_cast<u64>(static_cast<f64>(guest_ms) * GetGuestTimeScalar());
+  // Guest time runs guest_time_scalar times as fast as host time, so a guest
+  // duration takes 1/scalar of it on the host.
+  u64 scaled_ms = static_cast<u64>(static_cast<f64>(guest_ms) / GetGuestTimeScalar());
   return static_cast<u32>(std::min(scaled_ms, kMax));
 }
 
@@ -348,11 +350,11 @@ i64 Clock::ScaleGuestDurationFileTime(i64 guest_file_time) {
     const u64 guest_tick_count = LoadGuestTick(state);
     const u64 guest_time = GuestSystemTimeBase() + GuestSystemTimeOffset(state, guest_tick_count);
     i64 relative_time = guest_file_time - static_cast<i64>(guest_time);
-    i64 scaled_time = static_cast<i64>(static_cast<f64>(relative_time) * GetGuestTimeScalar());
+    i64 scaled_time = static_cast<i64>(static_cast<f64>(relative_time) / GetGuestTimeScalar());
     return static_cast<i64>(guest_time) + scaled_time;
   } else {
     const i64 scaled_file_time =
-        static_cast<i64>(static_cast<f64>(guest_file_time) * GetGuestTimeScalar());
+        static_cast<i64>(static_cast<f64>(guest_file_time) / GetGuestTimeScalar());
     return scaled_file_time;
   }
 }
@@ -364,7 +366,7 @@ void Clock::ScaleGuestDurationTimeval(i32* tv_sec, i32* tv_usec) {
 
   constexpr i64 kMicrosPerSecond = 1'000'000;
   const i64 total = i64{*tv_sec} * kMicrosPerSecond + i64{*tv_usec};
-  const i64 scaled = static_cast<i64>(static_cast<f64>(total) * GetGuestTimeScalar());
+  const i64 scaled = static_cast<i64>(static_cast<f64>(total) / GetGuestTimeScalar());
   i64 scaled_sec = scaled / kMicrosPerSecond;
   i64 scaled_usec = scaled % kMicrosPerSecond;
   if (scaled_usec < 0) {

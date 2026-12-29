@@ -186,7 +186,7 @@ REX_TEST_CASE("The guest time scalar scales durations and the tick ratio", "[bas
   rex::Clock::SetGuestTickFrequency(50000000);
   rex::Clock::SetGuestTimeScalar(2.0);
   CHECK(rex::Clock::GetGuestTimeScalar() == 2.0);
-  CHECK(rex::Clock::ScaleGuestDurationMillis(16) == 32);
+  CHECK(rex::Clock::ScaleGuestDurationMillis(16) == 8);
   const auto ratio = rex::Clock::GetGuestTickRatio();
   CHECK(static_cast<rex::f64>(ratio.first) / static_cast<rex::f64>(ratio.second) ==
         Catch::Approx(100000000.0 / static_cast<rex::f64>(rex::Clock::GetHostTickFrequency())));

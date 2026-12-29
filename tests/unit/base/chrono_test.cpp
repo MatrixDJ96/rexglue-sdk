@@ -96,15 +96,15 @@ REX_TEST_CASE("The host tick count advances at the rate of steady_clock", "[base
 REX_TEST_CASE("A scaled relative file time stays negative", "[base][chrono]") {
   const rex::f64 scalar = rex::Clock::GetGuestTimeScalar();
   rex::Clock::SetGuestTimeScalar(0.5);
-  CHECK(rex::Clock::ScaleGuestDurationFileTime(-10'000'000) == -5'000'000);
-  rex::Clock::SetGuestTimeScalar(2.0);
   CHECK(rex::Clock::ScaleGuestDurationFileTime(-10'000'000) == -20'000'000);
+  rex::Clock::SetGuestTimeScalar(2.0);
+  CHECK(rex::Clock::ScaleGuestDurationFileTime(-10'000'000) == -5'000'000);
   rex::Clock::SetGuestTimeScalar(scalar);
 }
 
 REX_TEST_CASE("A scaled negative timeval stays negative", "[base][chrono]") {
   const rex::f64 scalar = rex::Clock::GetGuestTimeScalar();
-  rex::Clock::SetGuestTimeScalar(2.0);
+  rex::Clock::SetGuestTimeScalar(0.5);
   rex::i32 sec = -1;
   rex::i32 usec = -1;
   rex::Clock::ScaleGuestDurationTimeval(&sec, &usec);
@@ -115,7 +115,7 @@ REX_TEST_CASE("A scaled negative timeval stays negative", "[base][chrono]") {
 
 REX_TEST_CASE("A scaled timeval carries microseconds into seconds at 1 second", "[base][chrono]") {
   const rex::f64 scalar = rex::Clock::GetGuestTimeScalar();
-  rex::Clock::SetGuestTimeScalar(2.0);
+  rex::Clock::SetGuestTimeScalar(0.5);
   rex::i32 sec = 0;
   rex::i32 usec = 600'000;
   rex::Clock::ScaleGuestDurationTimeval(&sec, &usec);
@@ -131,7 +131,7 @@ REX_TEST_CASE("A scaled timeval carries microseconds into seconds at 1 second", 
 
 REX_TEST_CASE("A scaled timeval keeps the fraction of its seconds", "[base][chrono]") {
   const rex::f64 scalar = rex::Clock::GetGuestTimeScalar();
-  rex::Clock::SetGuestTimeScalar(0.5);
+  rex::Clock::SetGuestTimeScalar(2.0);
   rex::i32 sec = 1;
   rex::i32 usec = 0;
   rex::Clock::ScaleGuestDurationTimeval(&sec, &usec);
@@ -143,6 +143,25 @@ REX_TEST_CASE("A scaled timeval keeps the fraction of its seconds", "[base][chro
   CHECK(sec == 0);
   CHECK(usec == 0);
   rex::Clock::SetGuestTimeScalar(scalar);
+}
+
+REX_TEST_CASE("A guest time point ahead of now is due sooner when guest time runs faster",
+              "[base][chrono]") {
+  using namespace std::chrono_literals;
+  if (rex::Clock::IsNoScaling()) {
+    SKIP("clock.no_scaling is set");
+  }
+  const rex::f64 scalar = rex::Clock::GetGuestTimeScalar();
+  rex::Clock::SetGuestTimeScalar(4.0);
+  const auto due = std::chrono::clock_cast<rex::WinSystemClock>(rex::XSystemClock::now() + 400s);
+  const auto wait = due - rex::WinSystemClock::now();
+  const auto back = std::chrono::clock_cast<rex::XSystemClock>(rex::WinSystemClock::now() + 100s) -
+                    rex::XSystemClock::now();
+  rex::Clock::SetGuestTimeScalar(scalar);
+  CHECK(wait > 90s);
+  CHECK(wait < 110s);
+  CHECK(back > 390s);
+  CHECK(back < 410s);
 }
 
 REX_TEST_CASE("Converting NT times to steady clock keeps early and far future times ordered",
