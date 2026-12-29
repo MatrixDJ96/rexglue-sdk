@@ -24,6 +24,9 @@ namespace rex::gpu {
 /** Overlay only paints, which draw no new guest frame, run at most this often. */
 inline constexpr std::chrono::nanoseconds kOverlayPaintInterval{16'666'667};
 
+/** Forced paints try again to connect to an unavailable surface at most this often. */
+inline constexpr std::chrono::milliseconds kSurfaceRetryInterval{250};
+
 /** The sync interval and tearing choice of one DXGI Present. */
 struct PresentSync {
   u32 sync_interval;
@@ -46,6 +49,12 @@ constexpr bool IsVsyncImplicit(const PresentSync& sync) {
 /** Reports whether a connection made for one vsync value no longer matches the requested value. */
 constexpr bool IsPaintConnectionVsyncStale(bool connected_vsync, bool requested_vsync) {
   return connected_vsync != requested_vsync;
+}
+
+/** Reports whether a surface that could not be connected to at last_attempt may be tried again. */
+constexpr bool IsSurfaceRetryDue(std::chrono::steady_clock::time_point now,
+                                 std::chrono::steady_clock::time_point last_attempt) {
+  return now - last_attempt >= kSurfaceRetryInterval;
 }
 
 enum class VulkanPresentMode : u8 {

@@ -414,7 +414,8 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
      * No surface, or connecting failed for the current surface state such as a zero size from
      * minimizing, or an outdated connection failed to reconnect.
      *
-     * Reconnects when the surface state changes, such as its size.
+     * Reconnects when the surface state changes, such as its size, and at a forced paint once
+     * kSurfaceRetryInterval has passed.
      */
     kUnconnectedRetryAtStateChange,
     /** The surface is lost or incompatible, so retrying is pointless until it is replaced. */
@@ -583,6 +584,9 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
 
   /** UI thread only. Start of the previous paint, which spaces overlay only paints. */
   std::chrono::steady_clock::time_point last_ui_thread_paint_start_;
+
+  /** UI thread only. Time of the last try to connect to the surface, which spaces the retries. */
+  std::chrono::steady_clock::time_point last_surface_connection_attempt_;
 
   std::mutex guest_output_paint_config_mutex_;
   /** Writable by the UI thread, read only for the guest output thread. */

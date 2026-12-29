@@ -142,6 +142,10 @@ void Presenter::OnSurfaceResizeFromUIThread() {
 }
 
 bool Presenter::PaintFromUIThread(bool force_paint) {
+  if (force_paint && surface_ && !IsSurfaceOnMonitorFromUIThread()) {
+    // No event tells the present thread that the window is back on a monitor.
+    UpdateSurfaceMonitorFromUIThread(false);
+  }
   // The monitor check is explicit because UI frame rate limiting may be tied to OS monitor signals.
   if (!IsSurfaceOnMonitorFromUIThread()) {
     return false;
@@ -169,8 +173,19 @@ bool Presenter::PaintFromUIThread(bool force_paint) {
         IsPaintConnectionVsyncStale(surface_paint_connection_vsync_, driver_.IsVSyncEnabled())) {
       surface_paint_connection_state_ = SurfacePaintConnectionState::kConnectedOutdated;
     }
-    if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
+    // A window can come back at its old size, without the resize that would reconnect.
+    const bool retry_surface =
+        force_paint &&
+        surface_paint_connection_state_ ==
+            SurfacePaintConnectionState::kUnconnectedRetryAtStateChange &&
+        IsSurfaceRetryDue(std::chrono::steady_clock::now(), last_surface_connection_attempt_);
+    if (retry_surface ||
+        surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
       UpdateSurfacePaintConnectionFromUIThread(nullptr, false);
+      if (retry_surface &&
+          surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
+        REXGPU_INFO("Presenter: Restored presentation after a surface interruption");
+      }
     }
     if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
       SetPaintModeFromUIThread(PaintMode::kUIThreadOnRequest);
@@ -191,7 +206,7 @@ bool Presenter::PaintFromUIThread(bool force_paint) {
         // desired one and the guest output thread can present the next frame by
         // itself. If the surface can't be connected to now (zero-area while
         // minimized, or the swapchain can't be created), the state becomes
-        // kUnconnectedRetryAtStateChange and the next resize or restore
+        // kUnconnectedRetryAtStateChange and a resize or a later forced paint
         // reconnects, as after any failed connection. A lost device is not
         // retried here: it's reported as kGPULost*.
         bool reconnect_repaint_needed;
@@ -202,7 +217,7 @@ bool Presenter::PaintFromUIThread(bool force_paint) {
         } else {
           REXGPU_INFO(
               "Presenter: Couldn't reconnect to the surface after a dropped "
-              "present, waiting for the window to change state");
+              "present, trying again until the window is back");
         }
       }
       if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
@@ -600,6 +615,8 @@ void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_ou
   REX_ASSERT(surface_ != nullptr);
 
   REX_ASSERT(paint_mode_ != PaintMode::kGuestOutputThreadImmediately);
+
+  last_surface_connection_attempt_ = std::chrono::steady_clock::now();
 
   if (repaint_needed_out) {
     *repaint_needed_out = false;

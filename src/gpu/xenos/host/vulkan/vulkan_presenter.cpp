@@ -1166,10 +1166,19 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
 
   VkSemaphore acquire_semaphore = paint_submission.GetAcquireSemaphore();
   u32 swapchain_image_index;
+#if REX_PLATFORM_WIN32
+  // A minimized window may stop returning images, and the present thread must still see a stop.
+  constexpr u64 kAcquireTimeoutNs = 150'000'000;
+#else
+  constexpr u64 kAcquireTimeoutNs = UINT64_MAX;
+#endif
   VkResult acquire_result =
-      dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
-                                VK_NULL_HANDLE, &swapchain_image_index);
+      dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, kAcquireTimeoutNs,
+                                acquire_semaphore, VK_NULL_HANDLE, &swapchain_image_index);
   switch (acquire_result) {
+    case VK_TIMEOUT:
+    case VK_NOT_READY:
+      return PaintResult::kNotPresented;
     case VK_SUCCESS:
     case VK_SUBOPTIMAL_KHR:
       break;

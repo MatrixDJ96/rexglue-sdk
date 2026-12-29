@@ -161,6 +161,13 @@ REX_TEST_CASE("A paint connection is stale when the requested vsync differs", "[
   CHECK(IsPaintConnectionVsyncStale(false, true));
 }
 
+REX_TEST_CASE("An unavailable surface is tried again only after the interval", "[gpu][present]") {
+  const auto start = std::chrono::steady_clock::time_point{} + 10s;
+  CHECK_FALSE(IsSurfaceRetryDue(start, start));
+  CHECK_FALSE(IsSurfaceRetryDue(start + kSurfaceRetryInterval - 1ms, start));
+  CHECK(IsSurfaceRetryDue(start + kSurfaceRetryInterval, start));
+}
+
 REX_TEST_CASE("The pacer returns at once when a guest frame is ready", "[gpu][present]") {
   OverlayPaintPacer pacer(10s);
   pacer.SignalGuestOutput();
