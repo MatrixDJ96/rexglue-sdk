@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -258,8 +259,18 @@ class REX_API RingBuffer {
     }
   }
 
+  // AdvanceRead, BeginRead and EndRead are inline because the GPU command processor calls them for
+  // nearly every packet, from another library.
+
   /** Moves the read offset forward, wrapping at the capacity. */
-  void AdvanceRead(size_t count);
+  void AdvanceRead(size_t count) {
+    const RingSizeT cnt = static_cast<RingSizeT>(count);
+    if (read_offset_ + cnt < capacity_) {
+      read_offset_ += cnt;
+    } else {
+      read_offset_ = cnt - (capacity_ - read_offset_);
+    }
+  }
 
   /** Moves the write offset forward, wrapping at the capacity. */
   void AdvanceWrite(size_t count);
@@ -277,14 +288,30 @@ class REX_API RingBuffer {
    *
    * @param count Byte count, clamped to the capacity.
    */
-  ReadRange BeginRead(size_t count);
+  ReadRange BeginRead(size_t count) {
+    const RingSizeT cnt = static_cast<RingSizeT>(std::min(count, static_cast<size_t>(capacity_)));
+    if (!cnt) {
+      return {nullptr, nullptr, 0, 0};
+    }
+    if (read_offset_ + cnt < capacity_) {
+      return {buffer_ + read_offset_, nullptr, cnt, 0};
+    }
+    const RingSizeT left_half = capacity_ - read_offset_;
+    return {buffer_ + read_offset_, buffer_, left_half, cnt - left_half};
+  }
 
   /**
    * Moves the read offset past a range BeginRead returned.
    *
    * @param read_range Range BeginRead returned.
    */
-  void EndRead(ReadRange read_range);
+  void EndRead(ReadRange read_range) {
+    if (read_range.second) {
+      read_offset_ = read_range.second_length;
+    } else {
+      read_offset_ += read_range.first_length;
+    }
+  }
 
   /**
    * Copies bytes from the read offset into a buffer and moves the read offset past them.
