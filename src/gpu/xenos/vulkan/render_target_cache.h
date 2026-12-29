@@ -29,6 +29,7 @@
 
 #include "gpu/xenos/fable2/clear_4x.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/tile_merge.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
@@ -121,6 +122,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @return True when applied: the draw must then be dropped.
    */
   bool TryForwardClearThrough4xView(const fable2::ClearThrough4xView& clear);
+
+  /** Merging of the tiles of a frame rendered in two tiles (edram_merge_tiles), see TileMerge. */
+  TileMerge::Draw GetTileMergeDrawAction(u64 bin_select, u64 bin_mask);
 
   bool Update(bool is_rasterization_done, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
               u32 normalized_color_mask, const Shader& vertex_shader) override;
@@ -880,6 +884,14 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   VkDescriptorSetLayout direct_convert_storage_layout_ = VK_NULL_HANDLE;
   /** gpu.xenos.resolve_direct_to_texture at initialization, 0 when it cannot be used. */
   i32 resolve_direct_to_texture_ = 0;
+
+  TileMerge tile_merge_;
+  /**
+   * For the resolve of the merged second tile: dumping this render target reads this many pixel
+   * rows further down than the EDRAM tiles being dumped. 0 for every other resolve.
+   */
+  u32 resolve_source_row_offset_ = 0;
+  RenderTargetKey resolve_source_row_offset_key_;
 
   bool gamma_render_target_as_unorm16_ = false;
 

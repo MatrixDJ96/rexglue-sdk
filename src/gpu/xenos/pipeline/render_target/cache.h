@@ -511,6 +511,16 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                                             RenderTarget*& color_render_target_out,
                                             std::vector<Transfer>& color_transfers_out);
 
+  /** The format in the key of the render target used for a guest color format. */
+  xenos::ColorRenderTargetFormat GetColorResourceFormat(
+      xenos::ColorRenderTargetFormat format) const {
+    if (format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
+        !IsGammaFormatHostStorageSeparate()) {
+      return xenos::ColorRenderTargetFormat::k_8_8_8_8;
+    }
+    return xenos::GetStorageColorFormat(format);
+  }
+
   /** The host render target that holds the whole source area of a resolve. */
   struct ResolveSource {
     RenderTarget* render_target;
@@ -615,15 +625,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
              host_depth_render_target_float24 == other_range.host_depth_render_target_float24;
     }
   };
-
-  xenos::ColorRenderTargetFormat GetColorResourceFormat(
-      xenos::ColorRenderTargetFormat format) const {
-    if (format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
-        !IsGammaFormatHostStorageSeparate()) {
-      return xenos::ColorRenderTargetFormat::k_8_8_8_8;
-    }
-    return xenos::GetStorageColorFormat(format);
-  }
 
   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
   /**
