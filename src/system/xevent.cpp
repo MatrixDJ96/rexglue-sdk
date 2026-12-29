@@ -23,6 +23,8 @@ void XEvent::Initialize(bool manual_reset, bool initial_state) {
   assert_false(event_);
 
   this->CreateNative<X_KEVENT>();
+  // Query and save/restore must use the same reset mode as the host event.
+  manual_reset_ = manual_reset;
 
   if (manual_reset) {
     event_ = rex::thread::Event::CreateManualResetEvent(initial_state);
@@ -65,8 +67,10 @@ void XEvent::Query(uint32_t* out_type, uint32_t* out_state) {
     auto result = rex::thread::Wait(event_.get(), false, std::chrono::milliseconds(0));
     if (result == rex::thread::WaitResult::kSuccess) {
       *out_state = 1;
-      // Re-signal since we consumed the signal by waiting
-      event_->Set();
+      // A manual-reset wait consumes nothing. Re-signaling would undo a
+      // concurrent Reset made between the wait and this point.
+      if (!manual_reset_)
+        event_->Set();
     } else {
       *out_state = 0;
     }
@@ -106,8 +110,7 @@ bool XEvent::Save(stream::ByteStream* stream) {
     assert_always();
   }
 
-  if (signaled) {
-    // Reset the event in-case it's an auto-reset.
+  if (signaled && !manual_reset_) {
     event_->Set();
   }
 

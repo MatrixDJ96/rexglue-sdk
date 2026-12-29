@@ -18,6 +18,7 @@
 #include <memory>
 #include <vector>
 
+#include "../../system/wait_storage.h"
 #include <rex/chrono/clock.h>
 #include <rex/dbg.h>
 #include <rex/kernel/xboxkrnl/load_profile.h>
@@ -972,26 +973,25 @@ u32 NtWaitForSingleObjectEx_entry(u32 object_handle, u32 wait_mode, u32 alertabl
 u32 KeWaitForMultipleObjects_entry(u32 count, mapped_u32 objects_ptr, u32 wait_type,
                                    u32 wait_reason, u32 processor_mode, u32 alertable,
                                    mapped_u64 timeout_ptr, mapped_void wait_block_array_ptr) {
-  ProfileWaitScope profile_wait(
-      load_profile::kWaitKeMultiple, count ? uint32_t(objects_ptr[0]) : 0u,
-      count ? REX_KERNEL_MEMORY()->TranslateVirtual(uint32_t(objects_ptr[0])) : nullptr, count);
-  assert_true(wait_type <= 1);
-
-  std::vector<object_ref<XObject>> objects;
-  for (uint32_t n = 0; n < count; n++) {
-    auto object_ptr = REX_KERNEL_MEMORY()->TranslateVirtual(objects_ptr[n]);
-    auto object_ref = XObject::GetNativeObject<XObject>(REX_KERNEL_STATE(), object_ptr);
-    if (!object_ref) {
-      return X_STATUS_INVALID_PARAMETER;
-    }
-
-    objects.push_back(std::move(object_ref));
+  if (!objects_ptr || !count || count > rex::system::wait_detail::kMaxWaitObjects ||
+      wait_type > 1) {
+    return X_STATUS_INVALID_PARAMETER;
   }
+  ProfileWaitScope profile_wait(load_profile::kWaitKeMultiple, uint32_t(objects_ptr[0]),
+                                REX_KERNEL_MEMORY()->TranslateVirtual(uint32_t(objects_ptr[0])),
+                                count);
 
+  rex::system::wait_detail::WaitObjects<XObject, object_ref<XObject>> objects(count);
+  if (!objects.Resolve([&](uint32_t n) {
+        auto* ptr = REX_KERNEL_MEMORY()->TranslateVirtual(objects_ptr[n]);
+        return XObject::GetNativeObject<XObject>(REX_KERNEL_STATE(), ptr);
+      })) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   uint64_t timeout = timeout_ptr ? static_cast<uint64_t>(*timeout_ptr) : 0u;
-  X_STATUS result = XObject::WaitMultiple(
-      uint32_t(objects.size()), reinterpret_cast<XObject**>(objects.data()), wait_type, wait_reason,
-      processor_mode, alertable, timeout_ptr ? &timeout : nullptr);
+  X_STATUS result =
+      XObject::WaitMultiple(count, objects.objects.data(), wait_type, wait_reason, processor_mode,
+                            alertable, timeout_ptr ? &timeout : nullptr);
   if (alertable && result == X_STATUS_USER_APC) {
     XThread::GetCurrentThread()->DeliverAPCs();
   }
@@ -1001,20 +1001,18 @@ u32 KeWaitForMultipleObjects_entry(u32 count, mapped_u32 objects_ptr, u32 wait_t
 uint32_t xeNtWaitForMultipleObjectsEx(uint32_t count, rex::be<uint32_t>* handles,
                                       uint32_t wait_type, uint32_t wait_mode, uint32_t alertable,
                                       uint64_t* timeout_ptr) {
-  assert_true(wait_type <= 1);
-
-  std::vector<object_ref<XObject>> objects;
-  for (uint32_t n = 0; n < count; n++) {
-    uint32_t object_handle = handles[n];
-    auto object = REX_KERNEL_OBJECTS()->LookupObject<XObject>(object_handle);
-    if (!object) {
-      return X_STATUS_INVALID_PARAMETER;
-    }
-    objects.push_back(std::move(object));
+  if (!handles || !count || count > rex::system::wait_detail::kMaxWaitObjects || wait_type > 1) {
+    return X_STATUS_INVALID_PARAMETER;
   }
 
-  auto result = XObject::WaitMultiple(count, reinterpret_cast<XObject**>(objects.data()), wait_type,
-                                      6, wait_mode, alertable, timeout_ptr);
+  rex::system::wait_detail::WaitObjects<XObject, object_ref<XObject>> objects(count);
+  if (!objects.Resolve([&](uint32_t n) {
+        return REX_KERNEL_OBJECTS()->LookupObject<XObject>(uint32_t(handles[n]));
+      })) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto result = XObject::WaitMultiple(count, objects.objects.data(), wait_type, 6, wait_mode,
+                                      alertable, timeout_ptr);
   if (alertable && result == X_STATUS_USER_APC) {
     XThread::GetCurrentThread()->DeliverAPCs();
   }
@@ -1024,7 +1022,7 @@ uint32_t xeNtWaitForMultipleObjectsEx(uint32_t count, rex::be<uint32_t>* handles
 u32 NtWaitForMultipleObjectsEx_entry(u32 count, mapped_u32 handles, u32 wait_type, u32 wait_mode,
                                      u32 alertable, mapped_u64 timeout_ptr) {
   ProfileWaitScope profile_wait(load_profile::kWaitNtMultiple,
-                                count ? uint32_t(handles[0]) : 0u, count);
+                                count && handles ? uint32_t(handles[0]) : 0u, count);
   uint64_t timeout = timeout_ptr ? static_cast<uint64_t>(*timeout_ptr) : 0u;
   return xeNtWaitForMultipleObjectsEx(count, handles, wait_type, wait_mode, alertable,
                                       timeout_ptr ? &timeout : nullptr);
