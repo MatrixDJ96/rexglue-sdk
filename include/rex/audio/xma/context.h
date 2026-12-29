@@ -243,7 +243,6 @@ class XmaContext {
   static uint32_t GetCurrentInputBufferSize(XMA_CONTEXT_DATA* data);
 
   kPacketInfo GetPacketInfo(uint8_t* packet, uint32_t frame_offset);
-  uint32_t GetAmountOfBitsToRead(uint32_t remaining_stream_bits, uint32_t frame_size);
   const uint8_t* GetNextPacket(XMA_CONTEXT_DATA* data, uint32_t next_packet_index,
                                uint32_t current_input_packet_count);
   uint32_t GetNextPacketReadOffset(uint8_t* buffer, uint32_t next_packet_index,
@@ -281,10 +280,6 @@ class XmaContext {
   AVCodecContext* av_context_ = nullptr;
   AVFrame* av_frame_ = nullptr;
 
-  // Packet data buffer (two packets worth for split frame handling)
-  std::array<uint8_t, kBytesPerPacketData * 2> input_buffer_;
-  // First byte contains bit offset information
-  std::array<uint8_t, 1 + 4096> xma_frame_;
   // Conversion buffer for up to 2-channel frame
   std::array<uint8_t, kBytesPerFrameChannel * 2> raw_frame_;
   // Freshly decoded block, before start-padding realignment

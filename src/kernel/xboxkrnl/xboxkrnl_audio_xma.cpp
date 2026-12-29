@@ -30,6 +30,13 @@ using namespace rex::system;
 
 using rex::audio::XMA_CONTEXT_DATA;
 
+// A setter may run while the decoder is completing a kick. Do not copy
+// an old 64-byte snapshot over unrelated cursor, buffer or status words.
+static void StoreContextWord(void* ptr, const XMA_CONTEXT_DATA& context, unsigned index) {
+  const auto* words = reinterpret_cast<const uint32_t*>(&context);
+  memory::copy_and_swap(static_cast<uint32_t*>(ptr) + index, words + index, 1);
+}
+
 // See audio_system.cc for implementation details.
 //
 // XMA details:
@@ -200,7 +207,10 @@ u32 XMASetLoopData_entry(mapped_void context_ptr, ppc_ptr_t<XMA_CONTEXT_DATA> lo
   context.loop_subframe_end = loop_data->loop_subframe_end;
   context.loop_subframe_skip = loop_data->loop_subframe_skip;
 
-  context.Store(context_ptr);
+  StoreContextWord(context_ptr, context, 3);
+  StoreContextWord(context_ptr, context, 4);
+  StoreContextWord(context_ptr, context, 1);
+  StoreContextWord(context_ptr, context, 0);
 
   return 0;
 }
@@ -213,7 +223,7 @@ u32 XMAGetInputBufferReadOffset_entry(mapped_void context_ptr) {
 u32 XMASetInputBufferReadOffset_entry(mapped_void context_ptr, u32 value) {
   XMA_CONTEXT_DATA context(context_ptr);
   context.input_buffer_read_offset = value;
-  context.Store(context_ptr);
+  StoreContextWord(context_ptr, context, 2);
 
   return 0;
 }
@@ -234,7 +244,8 @@ u32 XMASetInputBuffer0_entry(mapped_void context_ptr, mapped_void buffer, u32 pa
   context.input_buffer_0_ptr = buffer_physical_address;
   context.input_buffer_0_packet_count = packet_count;
 
-  context.Store(context_ptr);
+  StoreContextWord(context_ptr, context, 5);
+  StoreContextWord(context_ptr, context, 0);
 
   return 0;
 }
@@ -247,7 +258,7 @@ u32 XMAIsInputBuffer0Valid_entry(mapped_void context_ptr) {
 u32 XMASetInputBuffer0Valid_entry(mapped_void context_ptr) {
   XMA_CONTEXT_DATA context(context_ptr);
   context.input_buffer_0_valid = 1;
-  context.Store(context_ptr);
+  StoreContextWord(context_ptr, context, 0);
 
   return 0;
 }
@@ -268,7 +279,8 @@ u32 XMASetInputBuffer1_entry(mapped_void context_ptr, mapped_void buffer, u32 pa
   context.input_buffer_1_ptr = buffer_physical_address;
   context.input_buffer_1_packet_count = packet_count;
 
-  context.Store(context_ptr);
+  StoreContextWord(context_ptr, context, 6);
+  StoreContextWord(context_ptr, context, 1);
 
   return 0;
 }
@@ -281,7 +293,7 @@ u32 XMAIsInputBuffer1Valid_entry(mapped_void context_ptr) {
 u32 XMASetInputBuffer1Valid_entry(mapped_void context_ptr) {
   XMA_CONTEXT_DATA context(context_ptr);
   context.input_buffer_1_valid = 1;
-  context.Store(context_ptr);
+  StoreContextWord(context_ptr, context, 0);
 
   return 0;
 }
@@ -294,7 +306,7 @@ u32 XMAIsOutputBufferValid_entry(mapped_void context_ptr) {
 u32 XMASetOutputBufferValid_entry(mapped_void context_ptr) {
   XMA_CONTEXT_DATA context(context_ptr);
   context.output_buffer_valid = 1;
-  context.Store(context_ptr);
+  StoreContextWord(context_ptr, context, 1);
 
   return 0;
 }
@@ -307,7 +319,7 @@ u32 XMAGetOutputBufferReadOffset_entry(mapped_void context_ptr) {
 u32 XMASetOutputBufferReadOffset_entry(mapped_void context_ptr, u32 value) {
   XMA_CONTEXT_DATA context(context_ptr);
   context.output_buffer_read_offset = value;
-  context.Store(context_ptr);
+  StoreContextWord(context_ptr, context, 9);
 
   return 0;
 }
