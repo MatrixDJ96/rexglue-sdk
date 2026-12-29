@@ -14,6 +14,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <iterator>
 #include <mutex>
 #include <optional>
@@ -36,6 +37,7 @@
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/fable2/clear_4x.h"
+#include "gpu/xenos/frame_dump.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/gpu/color_grade.h>
@@ -3612,6 +3614,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   PublishSubmitJob();
   auto draw_fail = [&](const char* stage) {
     auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
+    if (g_frame_dump.IsActive()) {
+      ++g_frame_dump.totals.draw_failures;
+      const Shader* vs = GetActiveVertexShader();
+      const Shader* ps = GetActivePixelShader();
+      g_frame_dump.AddEvent(
+          std::format("  DRAW FAILED at {}: prim {} indices {}, vs {:016X} ps {:016X}", stage,
+                      static_cast<u32>(prim_type), index_count, vs ? vs->GetUcodeDataHash() : 0,
+                      ps ? ps->GetUcodeDataHash() : 0));
+    }
     REXGPU_FAIL(
         false,
         "Vulkan IssueDraw failed at {} "
@@ -3744,7 +3755,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     if (is_rasterization_done && !memexport_used_vertex) {
       tile_merge_draw = render_target_cache_->GetTileMergeDrawAction(bin_select_, bin_mask_);
     }
-    return tile_merge_draw.action == TileMerge::DrawAction::kSkip;
+    if (tile_merge_draw.action != TileMerge::DrawAction::kSkip) {
+      return false;
+    }
+    ++g_frame_dump.totals.tile_draws_merged;
+    return true;
   };
   // A Direct3D 9 clear drawn through a 4x view of EDRAM: applied straight to the render targets
   // holding that memory, without the draw.
@@ -3763,9 +3778,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
     SetGPUTimeCategory(GPUTimeCategory::kRenderTarget);
     if (render_target_cache_->TryForwardClearThrough4xView(*clear)) {
+      ++g_frame_dump.totals.clears_forwarded;
       return true;
     }
     SetGPUTimeCategory(GPUTimeCategory::kDraw);
+    if (g_frame_dump.IsActive()) {
+      g_frame_dump.AddEvent("  clear through a 4x view not forwarded (no target for it)");
+    }
     return false;
   };
   // Decided before the draw is set up (edram_merge_tiles_early), so a dropped draw costs no
@@ -3949,6 +3968,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     REX_PERF_INC("async_placeholder_draws_skipped");
     OnDrawSkipped();
     frame_used_async_placeholder_pipeline_ = true;
+    if (g_frame_dump.IsActive()) {
+      ++g_frame_dump.totals.draw_failures;
+      g_frame_dump.AddEvent(std::format("  DRAW DROPPED: pipeline not ready, vs {:016X} ps {:016X}",
+                                        vertex_shader->GetUcodeDataHash(),
+                                        pixel_shader ? pixel_shader->GetUcodeDataHash() : 0));
+    }
     return true;
   }
   if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
@@ -4169,6 +4194,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   if (begin_occlusion_query) {
     deferred_command_buffer_.CmdVkBeginQuery(occlusion_query_pool_, occlusion_query_index_, 0);
     occlusion_query_state_ = OcclusionQueryState::kInRenderPass;
+  }
+
+  if (g_frame_dump.IsActive()) {
+    DumpDraw(*vertex_shader, pixel_shader, primitive_processing_result.host_draw_vertex_count,
+             primitive_processing_result.IsTessellated(), memexport_writes_possible);
   }
 
   if (primitive_processing_result.index_buffer_type ==

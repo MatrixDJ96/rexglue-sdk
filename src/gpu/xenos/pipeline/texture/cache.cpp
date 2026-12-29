@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <format>
 #include <iterator>
 #include <utility>
 
@@ -18,6 +19,7 @@
 #include <rex/chrono.h>
 #include <rex/platform/perf.h>
 #include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/frame_dump.h"
 #include "gpu/xenos/frame_events.h"
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
@@ -303,6 +305,22 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
       return false;
     }
     CountFrameEvent(g_frame_events.texture_loads);
+    if (g_frame_dump.IsActive() &&
+        ((load_base && GetSharedMemory().IsRangeGPUWritten(texture_key.base_page << 12,
+                                                           texture.GetGuestBaseSize())) ||
+         (load_mips && GetSharedMemory().IsRangeGPUWritten(texture_key.mip_page << 12,
+                                                           texture.GetGuestMipsSize())))) {
+      ++g_frame_dump.totals.texture_loads;
+      g_frame_dump.AddEvent(std::format(
+          "  texture load of GPU-written data: base {:08X} mips {:08X}, {}x{}x{} pitch {}, format "
+          "{}, endian {}, {}{}{} mip levels{}{}",
+          u32{texture_key.base_page} << 12, u32{texture_key.mip_page} << 12, texture_key.GetWidth(),
+          texture_key.GetHeight(), texture_key.GetDepthOrArraySize(), texture_key.pitch << 5,
+          static_cast<u32>(texture_key.format), static_cast<u32>(texture_key.endianness),
+          texture_key.tiled ? "tiled, " : "", texture_key.packed_mips ? "packed mips, " : "",
+          texture_key.mip_max_level + 1, texture_key.signed_separate ? ", signed" : "",
+          texture_key.scaled_resolve ? ", scaled" : ""));
+    }
     REX_PERF_INC("textures_loaded");
     REX_PERF_ADD("texture_load_bytes", i64{load_base ? texture.GetGuestBaseSize() : 0u} +
                                            i64{load_mips ? texture.GetGuestMipsSize() : 0u});
@@ -717,6 +735,31 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
   }
   if (bindings_changed) {
     UpdateHostTextureBindings(bindings_changed);
+  }
+  if (g_frame_dump.IsActive()) {
+    NoteMissingTextures(used_texture_mask);
+  }
+}
+
+void TextureCache::NoteMissingTextures(u32 used_texture_mask) const {
+  u32 index;
+  while (rex::bit_scan_forward(used_texture_mask, &index)) {
+    used_texture_mask &= ~(UINT32_C(1) << index);
+    const TextureBinding* binding = GetValidTextureBinding(index);
+    if (binding && (binding->texture || binding->texture_signed)) {
+      continue;
+    }
+    ++g_frame_dump.totals.missing_textures;
+    const xenos::TextureFetch fetch = GetRegisterFile().GetTextureFetch(index);
+    g_frame_dump.AddEvent(std::format(
+        "  NULL TEXTURE for tf{}: fetch type {} format {} {}x{} dimension {} base {:08X} mips "
+        "{:08X} tiled {} signs {:03o} (dwords {:08X} {:08X} {:08X} {:08X} {:08X} {:08X})",
+        index, static_cast<u32>(fetch.type), static_cast<u32>(fetch.format),
+        fetch.size_2d.width + 1, fetch.size_2d.height + 1, static_cast<u32>(fetch.dimension),
+        u32{fetch.base_address} << 12, u32{fetch.mip_address} << 12, static_cast<u32>(fetch.tiled),
+        static_cast<u32>(fetch.sign_x) | (static_cast<u32>(fetch.sign_y) << 3) |
+            (static_cast<u32>(fetch.sign_z) << 6),
+        fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5));
   }
 }
 

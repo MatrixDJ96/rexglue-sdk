@@ -12,7 +12,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <iterator>
+#include <string>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -21,6 +23,7 @@
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/frame_dump.h"
 #include "gpu/xenos/hdr_output.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -583,31 +586,6 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       }
     }
   }
-  if (settings_.skip_layout_mismatch_transfers.Get()) {
-    // Transfers between render targets with different EDRAM layouts carry
-    // no usable picture.
-    for (u32 i = 0; i < edram_bases_sorted_count; ++i) {
-      const u32 rt_bit_index = edram_bases_sorted[i].second;
-      const RenderTargetKey dest_key = rt_keys[rt_bit_index];
-      std::erase_if(last_update_transfers_[rt_bit_index], [dest_key](const Transfer& transfer) {
-        if (!transfer.source) {
-          return false;
-        }
-        const RenderTargetKey source_key = transfer.source->GetKey();
-        const bool layout_mismatch =
-            source_key.pitch_tiles_at_32bpp != dest_key.pitch_tiles_at_32bpp ||
-            source_key.msaa_samples != dest_key.msaa_samples ||
-            source_key.Is64bpp() != dest_key.Is64bpp();
-        // Not when either is 4x multisampled: Direct3D 9 on the Xbox 360
-        // clears a surface through a 4x view of the same memory (four
-        // samples written per pixel), and a cleared area is the same
-        // picture in any layout.
-        const bool clear_alias = source_key.msaa_samples == xenos::MSAASamples::k4X ||
-                                 dest_key.msaa_samples == xenos::MSAASamples::k4X;
-        return layout_mismatch && !clear_alias;
-      });
-    }
-  }
 
   for (u32 i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
     last_update_used_render_targets_[i] =
@@ -660,7 +638,80 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     are_accumulated_render_targets_valid_ = true;
   }
 
+  SkipLayoutMismatchTransfers();
   return true;
+}
+
+void RenderTargetCache::SkipLayoutMismatchTransfers() {
+  const bool skip_layout_mismatch = settings_.skip_layout_mismatch_transfers.Get();
+  if (!skip_layout_mismatch && !g_frame_dump.IsActive()) {
+    return;
+  }
+  if (g_frame_dump.IsActive()) {
+    DumpBoundRenderTargets();
+  }
+  for (u32 i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
+    if (last_update_transfers_[i].empty()) {
+      continue;
+    }
+    // Transfers between render targets with different EDRAM layouts carry
+    // no usable picture.
+    const RenderTargetKey dest_key = last_update_used_render_targets_[i]->GetKey();
+    std::erase_if(last_update_transfers_[i], [=](const Transfer& transfer) {
+      const RenderTargetKey source_key =
+          transfer.source ? transfer.source->GetKey() : RenderTargetKey();
+      const bool layout_mismatch =
+          transfer.source && (source_key.pitch_tiles_at_32bpp != dest_key.pitch_tiles_at_32bpp ||
+                              source_key.msaa_samples != dest_key.msaa_samples ||
+                              source_key.Is64bpp() != dest_key.Is64bpp());
+      // Not when either is 4x multisampled: Direct3D 9 on the Xbox 360
+      // clears a surface through a 4x view of the same memory (four
+      // samples written per pixel), and a cleared area is the same
+      // picture in any layout.
+      const bool clear_alias =
+          transfer.source && (source_key.msaa_samples == xenos::MSAASamples::k4X ||
+                              dest_key.msaa_samples == xenos::MSAASamples::k4X);
+      const bool skip = skip_layout_mismatch && layout_mismatch && !clear_alias;
+      if (g_frame_dump.IsActive()) {
+        ++(skip ? g_frame_dump.totals.transfers_skipped : g_frame_dump.totals.transfers);
+        g_frame_dump.AddEvent(std::format(
+            "  transfer{} to [{}] from [{}] tiles {}-{} ({}){}", skip ? " SKIPPED" : "",
+            dest_key.GetDebugName(), transfer.source ? source_key.GetDebugName() : "nothing",
+            transfer.start_tiles, transfer.end_tiles, transfer.end_tiles - transfer.start_tiles,
+            clear_alias                                    ? ", 4x view (clear)"
+            : layout_mismatch                              ? ", layouts differ"
+            : source_key.base_tiles != dest_key.base_tiles ? ", base differs"
+                                                           : ", same layout"));
+      }
+      return skip;
+    });
+  }
+}
+
+void RenderTargetCache::DumpBoundRenderTargets() {
+  std::string line = std::format(
+      "bind (surface pitch {}):",
+      static_cast<u32>(GetRegisterFile().Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch));
+  for (u32 i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
+    if (const RenderTarget* render_target = last_update_accumulated_render_targets_[i]) {
+      line += std::format(" {}=[{}]", i ? std::format("color{}", i - 1) : "depth",
+                          render_target->GetKey().GetDebugName());
+    }
+  }
+  // Only changes, and all of them once in each recorded frame.
+  if (dumped_binding_capture_ != g_frame_dump.GetCaptureCount() || dumped_binding_ != line) {
+    dumped_binding_capture_ = g_frame_dump.GetCaptureCount();
+    dumped_binding_ = line;
+    g_frame_dump.AddEvent(line);
+  }
+}
+
+void RenderTargetCache::DumpForwardedClear(const ClearTarget& target, u64 value) {
+  g_frame_dump.AddEvent(
+      std::format("  clear through a 4x view forwarded to [{}]: {}x{} at {},{}, value {:08X}",
+                  target.render_target->GetKey().GetDebugName(), target.rectangle.width_pixels,
+                  target.rectangle.height_pixels, target.rectangle.x_pixels,
+                  target.rectangle.y_pixels, static_cast<u32>(value)));
 }
 
 xenos::ColorRenderTargetFormat RenderTargetCache::GetHdrOutputResourceFormat(

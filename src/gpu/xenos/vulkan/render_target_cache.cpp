@@ -32,6 +32,7 @@
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/frame_dump.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/direct_resolve_glsl.h"
@@ -1430,6 +1431,10 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
     return true;
   }
 
+  if (g_frame_dump.IsActive()) {
+    g_frame_dump.AddResolve(resolve_info);
+  }
+
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -1608,6 +1613,11 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   }
   if (direct_resolve && copied) {
     command_processor_.SetGPUTimeCategory(GPUTimeCategory::kResolve);
+    if (g_frame_dump.IsActive()) {
+      g_frame_dump.AddDirectResolve(
+          texture_cache.GetDirectResolveTargetCount(), write_memory,
+          !write_memory && !texture_cache.AreDirectResolveTargetsOnlyDependents(resolve_info));
+    }
     PerformDirectResolve(resolve_info, *direct_resolve, texture_cache, write_memory);
   }
 
@@ -1755,6 +1765,9 @@ bool VulkanRenderTargetCache::TryForwardClearThrough4xView(
       TakeOwnershipForClear(*targets[i], clear_transfers_[0]);
       PerformTransfersAndResolveClears(1, &targets[i]->render_target, clear_transfers_, &values[i],
                                        &targets[i]->rectangle);
+      if (g_frame_dump.IsActive()) {
+        DumpForwardedClear(*targets[i], values[i]);
+      }
     }
   }
   return true;

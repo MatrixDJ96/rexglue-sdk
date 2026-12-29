@@ -172,6 +172,10 @@ class XenosSettings : public SettingOwner {
               "Log a guest frame rate summary every 5 seconds: average fps, the slowest frame and "
               "how many frames took longer than 33 ms (stutters). Measured at the guest's frame "
               "swap, so unaffected by host presentation");
+  REX_SETTING(bool, log_frame_dump, false,
+              "Every 20 s, append what one guest frame does with render targets (bindings, "
+              "ownership transfers, resolves, texture loads of GPU-written data, draws in between) "
+              "to frame_dump.txt next to the executable, up to 40 frames per launch");
   REX_SETTING(i32, frame_recorder, 0,
               "Per-frame time breakdown kept in memory (rex/perf/frame_recorder.h): 0 = off, 1 = "
               "frame sections, 2 = also the sections inside each draw, which costs more",

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstring>
+#include <format>
 #include <optional>
 #include <sstream>
 #include <utility>
@@ -33,6 +34,7 @@
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/fable2/clear_4x.h"
+#include "gpu/xenos/frame_dump.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -2448,7 +2450,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
             fable2::GetClearThrough4xView(regs, physical_memory_, *vertex_shader, pixel_shader,
                                           normalized_depth_control, normalized_color_mask)) {
       if (render_target_cache_->TryForwardClearThrough4xView(*clear)) {
+        ++g_frame_dump.totals.clears_forwarded;
         return true;
+      }
+      if (g_frame_dump.IsActive()) {
+        g_frame_dump.AddEvent("  clear through a 4x view not forwarded (no target for it)");
       }
     }
   }
@@ -2508,6 +2514,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     }
     if (!ready) {
       OnDrawSkipped();
+      if (g_frame_dump.IsActive()) {
+        ++g_frame_dump.totals.draw_failures;
+        g_frame_dump.AddEvent(
+            std::format("  DRAW DROPPED: pipeline not ready, vs {:016X} ps {:016X}",
+                        vertex_shader->GetUcodeDataHash(),
+                        pixel_shader ? pixel_shader->GetUcodeDataHash() : 0));
+      }
       return true;
     }
   }
@@ -2614,6 +2627,10 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
   vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
+  if (g_frame_dump.IsActive()) {
+    DumpDraw(*vertex_shader, pixel_shader, primitive_processing_result.host_draw_vertex_count,
+             primitive_processing_result.IsTessellated(), memexport_used);
+  }
   if (memexport_used && memexport_ranges_.empty()) {
     if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
       REXGPU_FAIL(false,

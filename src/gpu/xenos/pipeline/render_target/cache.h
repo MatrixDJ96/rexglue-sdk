@@ -593,6 +593,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     RenderTarget* render_target;
     Transfer::Rectangle rectangle;
   };
+  /** Adds a clear applied to the render target under a 4x view to the frame dump. */
+  static void DumpForwardedClear(const ClearTarget& target, u64 value);
   /**
    * Direct3D 9 on the Xbox 360 clears a surface by drawing a rectangle through
    * a 4x multisampled view of the same EDRAM memory (four samples written per
@@ -763,6 +765,13 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool are_accumulated_render_targets_valid_ = false;
   /** Transfer sources for each render target after an update, grouped by source. */
   std::vector<Transfer> last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
+
+  /** The end of an update, gpu.xenos.skip_layout_mismatch_transfers and the frame dump. */
+  void SkipLayoutMismatchTransfers();
+  void DumpBoundRenderTargets();
+  /** The last bindings in the frame dump, and the frame they are in. */
+  std::string dumped_binding_;
+  u32 dumped_binding_capture_ = UINT32_MAX;
 };
 
 }  // namespace rex::gpu

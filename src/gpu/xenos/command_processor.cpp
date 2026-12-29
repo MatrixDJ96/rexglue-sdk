@@ -31,6 +31,7 @@
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/fable2/fable2_skinning.h"
 #include "gpu/xenos/fable2/fable2_terrain_tess.h"
+#include "gpu/xenos/frame_dump.h"
 #include "gpu/xenos/frame_events.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/physical_memory.h"
@@ -1051,6 +1052,21 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
   return true;
 }
 
+void CommandProcessor::DumpDraw(const Shader& vertex_shader, const Shader* pixel_shader,
+                                u32 vertices, bool is_tessellated, bool is_memexport) const {
+  const xenos::RegisterFile& regs = *register_file_;
+  g_frame_dump.AddDraw({.window_offset = regs[xenos::Register::PA_SC_WINDOW_OFFSET],
+                        .scissor_tl = regs[xenos::Register::PA_SC_WINDOW_SCISSOR_TL],
+                        .scissor_br = regs[xenos::Register::PA_SC_WINDOW_SCISSOR_BR],
+                        .bin_select = bin_select_,
+                        .bin_mask = bin_mask_,
+                        .vertex_shader_hash = vertex_shader.GetUcodeDataHash(),
+                        .pixel_shader_hash = pixel_shader ? pixel_shader->GetUcodeDataHash() : 0,
+                        .vertices = vertices,
+                        .is_tessellated = is_tessellated,
+                        .is_memexport = is_memexport});
+}
+
 void CommandProcessor::LogGuestFrame() {
   if (!GetXenosSettings().log_guest_fps.Get()) {
     guest_frame_log_.Stop();
@@ -1095,6 +1111,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
     last_frame_tick = now;
   }
 #endif
+  g_frame_dump.OnSwap(FrameDump::Clock::now(), GetXenosSettings().log_frame_dump.Get());
   LogGuestFrame();
   rex::platform::Profiler::EndFrame();
 

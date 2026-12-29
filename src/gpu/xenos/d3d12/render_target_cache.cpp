@@ -31,6 +31,7 @@
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/frame_dump.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/logging/log_category.h>
@@ -1139,6 +1140,9 @@ bool D3D12RenderTargetCache::TryForwardClearThrough4xView(const fable2::ClearThr
       TakeOwnershipForClear(*targets[i], clear_transfers_[0]);
       PerformTransfersAndResolveClears(1, &targets[i]->render_target, clear_transfers_, &values[i],
                                        &targets[i]->rectangle);
+      if (g_frame_dump.IsActive()) {
+        DumpForwardedClear(*targets[i], values[i]);
+      }
     }
   }
   return true;
@@ -1530,6 +1534,10 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
     return true;
   }
 
+  if (g_frame_dump.IsActive()) {
+    g_frame_dump.AddResolve(resolve_info);
+  }
+
   // HDR output (hdr_output): resolves from the promoted frontbuffer render
   // target read it as 7e3; the one into the frontbuffer also keeps a float16
   // copy for the swap (after copying, below).
@@ -1687,6 +1695,11 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
     }
   }
   if (direct_resolve && copied) {
+    if (g_frame_dump.IsActive()) {
+      g_frame_dump.AddDirectResolve(
+          texture_cache.GetDirectResolveTargetCount(), write_memory,
+          !write_memory && !texture_cache.AreDirectResolveTargetsOnlyDependents(resolve_info));
+    }
     PerformDirectResolve(resolve_info, *direct_resolve, texture_cache, write_memory);
   }
 

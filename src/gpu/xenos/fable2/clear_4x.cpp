@@ -9,14 +9,30 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
+#include <source_location>
 #include <utility>
 
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/state.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/frame_dump.h"
 #include "gpu/xenos/physical_memory.h"
 
 namespace rex::gpu::fable2 {
+
+namespace {
+
+/** Notes in the frame dump which check keeps a clear a draw. */
+std::nullopt_t Reject(std::source_location check = std::source_location::current()) {
+  if (g_frame_dump.IsActive()) {
+    g_frame_dump.AddEvent(
+        std::format("  clear through a 4x view not forwarded (clear_4x.cpp:{})", check.line()));
+  }
+  return std::nullopt;
+}
+
+}  // namespace
 
 std::optional<ClearThrough4xView> GetClearThrough4xView(
     const xenos::RegisterFile& regs, IPhysicalMemory& memory, const Shader& vertex_shader,
@@ -32,32 +48,32 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
       draw_initiator.prim_type != xenos::PrimitiveType::kRectangleList ||
       draw_initiator.source_select != xenos::SourceSelect::kAutoIndex ||
       draw_initiator.num_indices != 3) {
-    return std::nullopt;
+    return Reject();
   }
   // (In the depth-only EDRAM mode there is no pixel shader, and so no color
   // written.)
   const xenos::EDRAMMode edram_mode = regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode;
   if (edram_mode != xenos::EDRAMMode::kColorDepth && edram_mode != xenos::EDRAMMode::kDepthOnly) {
-    return std::nullopt;
+    return Reject();
   }
   // Positions must be window coordinates already, with nothing able to reject
   // a pixel or a sample.
   const auto vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
   if (vte_cntl.vport_x_scale_ena || vte_cntl.vport_x_offset_ena || vte_cntl.vport_y_scale_ena ||
       vte_cntl.vport_y_offset_ena || vte_cntl.vport_z_scale_ena || vte_cntl.vport_z_offset_ena) {
-    return std::nullopt;
+    return Reject();
   }
   const auto window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
   if (window_offset.window_x_offset || window_offset.window_y_offset) {
-    return std::nullopt;
+    return Reject();
   }
   const auto mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
   if (mode_cntl.cull_front || mode_cntl.cull_back ||
       mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode) {
-    return std::nullopt;
+    return Reject();
   }
   if ((regs[std::to_underlying(xenos::Register::PA_SC_AA_MASK)] & 0xF) != 0xF) {
-    return std::nullopt;
+    return Reject();
   }
   // (Alpha test and alpha to coverage need a pixel shader's alpha; without
   // one - depth and stencil only - they don't apply.)
@@ -65,7 +81,7 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
   if (pixel_shader && ((rb_colorcontrol.alpha_test_enable &&
                         rb_colorcontrol.alpha_func != xenos::CompareFunction::kAlways) ||
                        rb_colorcontrol.alpha_to_mask_enable)) {
-    return std::nullopt;
+    return Reject();
   }
 
   // What the clear writes.
@@ -78,14 +94,14 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
         depth_control.stencilfunc != xenos::CompareFunction::kAlways ||
         depth_control.stencilzpass != xenos::StencilOp::kReplace ||
         regs.Get<xenos::reg::RB_STENCILREFMASK>().stencilwritemask != 0xFF) {
-      return std::nullopt;
+      return Reject();
     }
     writes_depth = true;
   }
   bool writes_color = false;
   if (pixel_shader && normalized_color_mask) {
     if (normalized_color_mask != 0xF) {
-      return std::nullopt;
+      return Reject();
     }
     const auto blend_control =
         regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
@@ -95,31 +111,31 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
         blend_control.alpha_srcblend != xenos::BlendFactor::kOne ||
         blend_control.alpha_destblend != xenos::BlendFactor::kZero ||
         blend_control.alpha_comb_fcn != xenos::BlendOp::kAdd) {
-      return std::nullopt;
+      return Reject();
     }
     writes_color = true;
   }
   if (!writes_depth && !writes_color) {
-    return std::nullopt;
+    return Reject();
   }
 
   // The rectangle, depth and color, from the three vertices.
   constexpr u32 kVertexDwords = 7;
   const auto& bindings = vertex_shader.GetVertexBindings();
   if (bindings.size() != 1 || bindings[0].stride_words != kVertexDwords) {
-    return std::nullopt;
+    return Reject();
   }
   const xenos::VertexFetch fetch = regs.GetVertexFetch(bindings[0].fetch_constant);
   const u32 first_vertex = regs.Get<xenos::reg::VGT_INDX_OFFSET>().indx_offset;
   if (fetch.endian != xenos::Endian::k8in32 ||
       (static_cast<u64>(first_vertex) + 3) * kVertexDwords > fetch.size) {
-    return std::nullopt;
+    return Reject();
   }
   const auto* vertices = GetPhysicalForRead<be_f32>(
       memory, (static_cast<u32>(fetch.address) + first_vertex * kVertexDwords) << 2,
       3 * kVertexDwords * sizeof(f32));
   if (!vertices) {
-    return std::nullopt;
+    return Reject();
   }
   f32 values[3][kVertexDwords];
   for (u32 i = 0; i < 3; ++i) {
@@ -130,7 +146,7 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
   for (u32 i = 0; i < 3; ++i) {
     // One depth and one color for the whole rectangle.
     if (!std::equal(values[i] + 2, values[i] + kVertexDwords, values[0] + 2)) {
-      return std::nullopt;
+      return Reject();
     }
   }
   f32 min_x = values[0][0], max_x = values[0][0], min_y = values[0][1], max_y = values[0][1];
@@ -144,7 +160,7 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
     // Axis-aligned: every vertex in a corner.
     if ((values[i][0] != min_x && values[i][0] != max_x) ||
         (values[i][1] != min_y && values[i][1] != max_y)) {
-      return std::nullopt;
+      return Reject();
     }
   }
   // Pixels whose centers are inside (pixel centers at .0 need the half-pixel
@@ -158,11 +174,11 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
   i32 rect[4];
   for (u32 i = 0; i < 4; ++i) {
     if (!(edges[i] > -16384.0f && edges[i] < 16384.0f)) {
-      return std::nullopt;
+      return Reject();
     }
     const f32 rounded = std::round(edges[i]);
     if (std::fabs(edges[i] - rounded) > 1.0f / 64.0f) {
-      return std::nullopt;
+      return Reject();
     }
     rect[i] = static_cast<i32>(rounded);
   }
@@ -174,7 +190,7 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
   rect[3] = std::min(rect[3], static_cast<i32>(scissor.offset[1] + scissor.extent[1]));
   if (rect[0] < 0 || rect[1] < 0 || rect[0] >= rect[2] || rect[1] >= rect[3]) {
     // Clears nothing.
-    return std::nullopt;
+    return Reject();
   }
 
   ClearThrough4xView clear{};
@@ -204,7 +220,7 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
     const auto color_info =
         regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0]);
     if (color_info.color_exp_bias) {
-      return std::nullopt;
+      return Reject();
     }
     f32 color[4];
     for (u32 i = 0; i < 4; ++i) {
@@ -229,7 +245,7 @@ std::optional<ClearThrough4xView> GetClearThrough4xView(
                       (static_cast<u32>(color[3] * 3.0f + 0.5f) << 30);
         break;
       default:
-        return std::nullopt;
+        return Reject();
     }
     clear.color = {color_info.color_base, color_info.color_format, clear_value};
   }

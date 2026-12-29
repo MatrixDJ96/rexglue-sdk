@@ -412,6 +412,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * empty string when the driver doesn't measure it.
    */
   virtual std::string TakeGPUTimeReport([[maybe_unused]] u32 frames) { return {}; }
+  /** Adds a draw to the frame dump. Called only while g_frame_dump records. */
+  void DumpDraw(const Shader& vertex_shader, const Shader* pixel_shader, u32 vertices,
+                bool is_tessellated, bool is_memexport) const;
   /** Called for a draw of the title that the driver could not run. */
   virtual void OnDrawSkipped() {}
 

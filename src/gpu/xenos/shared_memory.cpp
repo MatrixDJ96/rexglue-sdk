@@ -161,6 +161,29 @@ bool SharedMemory::GetRangeContentHash(u32 start, u32 length, u64& hash_out) con
   return true;
 }
 
+bool SharedMemory::IsRangeGPUWritten(u32 start, u32 length) const {
+  if (!length || start >= kBufferSize) {
+    return false;
+  }
+  length = std::min(length, kBufferSize - start);
+  const u32 page_first = start >> page_size_log2_;
+  const u32 page_last = (start + length - 1) >> page_size_log2_;
+  auto lock = AcquireLock();
+  for (u32 i = page_first >> 6; i <= page_last >> 6; ++i) {
+    u64 bits = system_page_flags_valid_and_gpu_written_[i];
+    if (i == page_first >> 6) {
+      bits &= ~((u64{1} << (page_first & 63)) - 1);
+    }
+    if (i == page_last >> 6 && (page_last & 63) != 63) {
+      bits &= (u64{1} << ((page_last & 63) + 1)) - 1;
+    }
+    if (bits) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void SharedMemory::RemoveUnchangedUploadRanges() {
   const u32 page_size = u32{1} << page_size_log2_;
   std::vector<std::pair<u32, u32>> changed_ranges;

@@ -175,6 +175,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   void RangeWrittenByGPU(u32 start, u32 length);
 
+  /** Returns true when any page of the range holds data the GPU wrote, such as a resolve. */
+  bool IsRangeGPUWritten(u32 start, u32 length) const;
+
   /**
    * Returns true when every page of the range holds the current guest data, uploaded or written by
    * the GPU and not invalidated by the CPU since.
