@@ -468,3 +468,53 @@ REX_TEST_CASE_METHOD(DirectResolveFixture, "Another texture of the memory is loa
   cache.RequestTextures(3);
   CHECK(cache.loads == 3);
 }
+
+namespace {
+
+/** Texture 1 bound and loaded with a second level, in memory of its own. */
+struct MipChainFixture : DirectResolveFixture {
+  MipChainFixture() {
+    REQUIRE(settings.resolve_direct_mip_chains.Set(true));
+    rex::xenos::TextureFetch fetch = MakeTextureFetch2D(base_address, 64, 64);
+    fetch.mip_address = mip_address >> 12;
+    fetch.mip_max_level = 1;
+    SetTextureFetch(registers, 1, fetch);
+    cache.TextureFetchConstantWritten(1);
+    cache.RequestTextures(0b10);
+    REQUIRE(cache.loads == 2);
+    REQUIRE(cache.BoundTexture(1)->GetGuestMipsSize() != 0);
+    cache.load_bytes = 0;
+  }
+
+  const rex::u32 base_address = TextureAddress(1);
+  const rex::u32 mip_address = TextureAddress(2);
+};
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(MipChainFixture, "Mips written during a direct resolve of the base are loaded",
+                     "[gpu][texture_cache]") {
+  const auto resolve = Resolve(base_address, 64);
+  REQUIRE(cache.PrepareDirectResolve(resolve, 64, 64));
+  WriteFromCpu(shared, mip_address, 4);
+  cache.MarkRangeAsResolved(resolve.copy_dest_extent_start, resolve.copy_dest_extent_length);
+  cache.FinishDirectResolve(resolve, true);
+  cache.RequestTextures(0b10);
+  CHECK(cache.loads == 3);
+  CHECK(cache.load_bytes == cache.BoundTexture(1)->GetGuestMipsSize());
+}
+
+REX_TEST_CASE_METHOD(MipChainFixture, "Mips written during a load of the base are loaded next",
+                     "[gpu][texture_cache]") {
+  WriteFromCpu(shared, base_address, 4);
+  // Outdates the mips and leaves their pages valid, as when another texture requests them again.
+  shared.on_upload = [&] { shared.RangeWrittenByGPU(mip_address, 4); };
+  cache.RequestTextures(0b10);
+  shared.on_upload = nullptr;
+  CHECK(cache.loads == 3);
+  CHECK(cache.load_bytes == cache.BoundTexture(1)->GetGuestBaseSize());
+  cache.load_bytes = 0;
+  cache.RequestTextures(0b10);
+  CHECK(cache.loads == 4);
+  CHECK(cache.load_bytes == cache.BoundTexture(1)->GetGuestMipsSize());
+}

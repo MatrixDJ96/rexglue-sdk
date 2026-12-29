@@ -281,13 +281,13 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
     if (load_base &&
         GetSharedMemory().GetRangeContentHash(texture_key.base_page << 12,
                                               texture.GetGuestBaseSize(), base_hash) &&
-        base_hash == texture.base_content_hash) {
+        base_hash && base_hash == texture.base_content_hash) {
       load_base = false;
     }
     if (load_mips &&
         GetSharedMemory().GetRangeContentHash(texture_key.mip_page << 12,
                                               texture.GetGuestMipsSize(), mips_hash) &&
-        mips_hash == texture.mips_content_hash) {
+        mips_hash && mips_hash == texture.mips_content_hash) {
       load_mips = false;
     }
   }
@@ -315,7 +315,9 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
   }
 
   // Scaled resolves are watched too, to detect CPU reuse of the memory.
-  texture.UpdateAndWatch(GetSharedMemory().AcquireLock());
+  // Only what was requested: a CPU write may have invalidated the other part since.
+  texture.UpdateAndWatch(GetSharedMemory().AcquireLock(), pending_load.load_base,
+                         pending_load.load_mips);
   texture.LogAction("Loaded");
 
   return true;
@@ -523,11 +525,11 @@ void TextureCache::FinishDirectResolve(const draw_state::ResolveRequest& resolve
     if (!shared_memory.RequestRanges(ranges, std::size(ranges))) {
       REXGPU_ERROR("Failed to request the memory of a texture that a resolve was copied to");
     }
-    texture.base_content_hash = 0;
-    texture.mips_content_hash = 0;
+    // Only the part written: a CPU write may have invalidated the other one.
+    (target.level ? texture.mips_content_hash : texture.base_content_hash) = 0;
     texture.SetRedBlueExchanged(resolve_info.copy_dest_info.copy_dest_swap != 0);
     // Outdated before, or made so by the write to memory: up to date now.
-    texture.UpdateAndWatch(shared_memory.AcquireLock());
+    texture.UpdateAndWatch(shared_memory.AcquireLock(), !target.level, target.level != 0);
   }
   direct_resolve_last_targets_ = std::exchange(direct_resolve_targets_, {});
 }
@@ -788,9 +790,10 @@ TextureCache::Texture::~Texture() {
   texture_cache_.UpdateTexturesTotalHostMemoryUsage(0, host_memory_usage_);
 }
 
-void TextureCache::Texture::UpdateAndWatch(const ScopeGuard& watch_lock) {
+void TextureCache::Texture::UpdateAndWatch(const ScopeGuard& watch_lock, bool base_updated,
+                                           bool mips_updated) {
   SharedMemory& shared_memory = GetTextureCache().GetSharedMemory();
-  if (base_outdated_) {
+  if (base_updated && base_outdated_) {
     REX_ASSERT(GetGuestBaseSize() != 0);
     if (shared_memory.IsRangeValid(watch_lock, GetKey().base_page << 12, GetGuestBaseSize())) {
       base_outdated_ = false;
@@ -802,7 +805,7 @@ void TextureCache::Texture::UpdateAndWatch(const ScopeGuard& watch_lock) {
       GetTextureCache().texture_became_outdated_.store(true, std::memory_order_release);
     }
   }
-  if (mips_outdated_) {
+  if (mips_updated && mips_outdated_) {
     REX_ASSERT(GetGuestMipsSize() != 0);
     if (shared_memory.IsRangeValid(watch_lock, GetKey().mip_page << 12, GetGuestMipsSize())) {
       mips_outdated_ = false;

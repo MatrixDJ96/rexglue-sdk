@@ -295,7 +295,12 @@ class D3D12TextureCache final : public TextureCache {
       bool operator!=(const SRVDescriptorKey& other_key) const { return !(*this == other_key); }
     };
 
-    ID3D12Resource* GetOrCreate3DAs2DResource(D3D12_RESOURCE_STATES end_state);
+    /**
+     * Creates the 2D resource of the first slice of a 3D texture for fetches of it as 2D, and loads
+     * it again when its memory was written. May record commands, unlike getting the resource.
+     */
+    void Prepare3DAs2D();
+    ID3D12Resource* Get3DAs2DResource() const;
 
     explicit D3D12Texture(D3D12TextureCache& texture_cache, const TextureKey& key,
                           ID3D12Resource* resource, D3D12_RESOURCE_STATES resource_state,
@@ -424,6 +429,8 @@ class D3D12TextureCache final : public TextureCache {
     }
   }
 
+  /** Creates a texture, or with is_3d_as_2d the 2D resource of a slice of a 3D one. */
+  std::unique_ptr<D3D12Texture> CreateTextureResource(TextureKey key, bool is_3d_as_2d);
   /** The host swizzle that the descriptors of the texture of the binding use. */
   static u32 GetBindingDescriptorHostSwizzle(const TextureBinding& binding);
   /**

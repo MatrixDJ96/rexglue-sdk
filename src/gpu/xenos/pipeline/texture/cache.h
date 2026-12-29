@@ -255,7 +255,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     bool IsMipsOutdated([[maybe_unused]] const ScopeGuard& watch_lock) const {
       return mips_outdated_;
     }
-    void UpdateAndWatch(const ScopeGuard& watch_lock);
+    /** Marks the outdated ones of the updated parts up to date and watches their memory. */
+    void UpdateAndWatch(const ScopeGuard& watch_lock, bool base_updated, bool mips_updated);
 
     void WatchCallback(bool is_mip);
 

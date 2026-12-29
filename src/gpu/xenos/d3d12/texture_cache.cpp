@@ -672,13 +672,11 @@ void D3D12TextureCache::RequestTextures(u32 used_texture_mask) {
       }
       D3D12Texture* texture = static_cast<D3D12Texture*>(binding->texture);
       if (texture) {
-        texture->GetOrCreate3DAs2DResource(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
-                                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        texture->Prepare3DAs2D();
       }
       D3D12Texture* texture_signed = static_cast<D3D12Texture*>(binding->texture_signed);
       if (texture_signed) {
-        texture_signed->GetOrCreate3DAs2DResource(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
-                                                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        texture_signed->Prepare3DAs2D();
       }
     }
   }
@@ -1498,6 +1496,11 @@ u32 D3D12TextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension di
 }
 
 std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureKey key) {
+  return CreateTextureResource(key, false);
+}
+
+std::unique_ptr<D3D12TextureCache::D3D12Texture> D3D12TextureCache::CreateTextureResource(
+    TextureKey key, bool is_3d_as_2d) {
   REX_PROFILE_SCOPE("gpu");
   D3D12_RESOURCE_DESC desc;
   desc.Format = GetDXGIResourceFormat(key);
@@ -1505,7 +1508,7 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
     unsupported_format_features_used_[static_cast<u32>(key.format)] |= kUnsupportedResourceBit;
     return nullptr;
   }
-  if (key.dimension == xenos::DataDimension::k3D) {
+  if (!is_3d_as_2d && key.dimension == xenos::DataDimension::k3D) {
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
   } else {
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -1533,7 +1536,10 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
                                              resource_state, nullptr, IID_PPV_ARGS(&resource)))) {
     return nullptr;
   }
-  return std::make_unique<D3D12Texture>(*this, key, resource.Get(), resource_state);
+  auto texture =
+      std::make_unique<D3D12Texture>(*this, key, resource.Get(), resource_state, !is_3d_as_2d);
+  texture->SetForceLoad3DTiling(is_3d_as_2d);
+  return texture;
 }
 
 bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
@@ -1903,63 +1909,41 @@ void D3D12TextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {
   }
 }
 
-ID3D12Resource* D3D12TextureCache::D3D12Texture::GetOrCreate3DAs2DResource(
-    D3D12_RESOURCE_STATES end_state) {
-  if (!GetTextureCache().GetXenosSettings().texture_3d_to_2d.Get()) {
-    return nullptr;
-  }
-
+void D3D12TextureCache::D3D12Texture::Prepare3DAs2D() {
   auto& d3d12_cache = static_cast<D3D12TextureCache&>(GetTextureCache());
-
-  if (texture_3d_as_2d_) {
-    d3d12_cache.command_processor_.PushTransitionBarrier(
-        texture_3d_as_2d_->GetResource(), texture_3d_as_2d_->SetResourceState(end_state),
-        end_state);
-    return texture_3d_as_2d_->GetResource();
+  const bool is_new = !texture_3d_as_2d_;
+  if (is_new) {
+    TextureKey key_2d = GetKey();
+    if (!key_2d.base_page) {
+      return;
+    }
+    key_2d.depth_or_array_size_minus_1 = 0;
+    key_2d.mip_max_level = 0;
+    texture_3d_as_2d_ = d3d12_cache.CreateTextureResource(key_2d, true);
+    if (!texture_3d_as_2d_) {
+      REXGPU_ERROR("D3D12TextureCache: Failed to create the 3D as 2D wrapper texture");
+      return;
+    }
   }
-
-  const gpu::d3d12::D3D12Provider& provider = d3d12_cache.command_processor_.GetD3D12Provider();
-  ID3D12Device* device = provider.GetDevice();
-
-  D3D12_RESOURCE_DESC desc = {};
-  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-  desc.Alignment = 0;
-  desc.Width = GetKey().GetWidth();
-  desc.Height = GetKey().GetHeight();
-  desc.DepthOrArraySize = 1;
-  desc.MipLevels = 1;
-  desc.Format = d3d12_cache.GetDXGIResourceFormat(GetKey());
-  if (desc.Format == DXGI_FORMAT_UNKNOWN) {
-    return nullptr;
-  }
-  desc.SampleDesc.Count = 1;
-  desc.SampleDesc.Quality = 0;
-  desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-  desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-
-  D3D12_RESOURCE_STATES initial_state = D3D12_RESOURCE_STATE_COPY_DEST;
-  Microsoft::WRL::ComPtr<ID3D12Resource> resource_2d;
-  if (FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesDefault,
-                                             provider.GetHeapFlagCreateNotZeroed(), &desc,
-                                             initial_state, nullptr, IID_PPV_ARGS(&resource_2d)))) {
-    REXGPU_FAIL(nullptr, "Failed to create the 3D as 2D wrapper resource");
-  }
-
-  TextureKey key_2d = GetKey();
-  key_2d.depth_or_array_size_minus_1 = 0;
-  key_2d.mip_max_level = 0;
-  texture_3d_as_2d_ =
-      std::make_unique<D3D12Texture>(d3d12_cache, key_2d, resource_2d.Get(), initial_state, false);
-  texture_3d_as_2d_->SetForceLoad3DTiling(true);
-
   if (!d3d12_cache.LoadTextureData(*texture_3d_as_2d_)) {
     REXGPU_ERROR("D3D12TextureCache: Failed to load 3D as 2D wrapper data");
-    texture_3d_as_2d_.reset();
+    // An older one may be in use by recorded commands.
+    if (is_new) {
+      texture_3d_as_2d_.reset();
+    }
+    return;
+  }
+  const D3D12_RESOURCE_STATES read_state =
+      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  d3d12_cache.command_processor_.PushTransitionBarrier(
+      texture_3d_as_2d_->GetResource(), texture_3d_as_2d_->SetResourceState(read_state),
+      read_state);
+}
+
+ID3D12Resource* D3D12TextureCache::D3D12Texture::Get3DAs2DResource() const {
+  if (!texture_3d_as_2d_ || !GetTextureCache().GetXenosSettings().texture_3d_to_2d.Get()) {
     return nullptr;
   }
-
-  d3d12_cache.command_processor_.PushTransitionBarrier(
-      texture_3d_as_2d_->GetResource(), texture_3d_as_2d_->SetResourceState(end_state), end_state);
   return texture_3d_as_2d_->GetResource();
 }
 
@@ -2029,9 +2013,7 @@ u32 D3D12TextureCache::FindOrCreateTextureDescriptor(D3D12Texture& texture,
     case xenos::DataDimension::k2DOrStacked:
       desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
       if (texture_key.dimension == xenos::DataDimension::k3D) {
-        resource_for_view =
-            texture.GetOrCreate3DAs2DResource(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
-                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        resource_for_view = texture.Get3DAs2DResource();
         if (!resource_for_view) {
           return UINT32_MAX;
         }

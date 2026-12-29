@@ -611,11 +611,14 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     DXGI_FORMAT resolve_format = DXGI_FORMAT_UNKNOWN;
     /** Converted by a compute shader into a scratch texture, then copied. */
     bool is_converted = false;
+    /** The scratch texture, once converted. */
+    ID3D12Resource* converted = nullptr;
     /** Host samples to average, the second is < 0 for one sample. */
     i32 samples[2] = {0, -1};
   };
   /**
-   * Selects the textures of a resolve in the texture cache when it can be copied to them.
+   * Selects the textures of a resolve in the texture cache when it can be copied to them, and
+   * records the conversion if it needs one.
    *
    * @return How to copy it, or nullopt when it must go through memory.
    */

@@ -1336,10 +1336,17 @@ std::optional<D3D12RenderTargetCache::DirectResolve> D3D12RenderTargetCache::Pre
     return std::nullopt;
   }
   if (!texture_cache.PrepareDirectResolve(resolve_info, direct_resolve.width,
-                                          direct_resolve.height) ||
-      (direct_resolve.is_converted &&
-       !EnsureDirectConvert(is_depth, msaa_samples != xenos::MSAASamples::k1X))) {
+                                          direct_resolve.height)) {
     return std::nullopt;
+  }
+  if (direct_resolve.is_converted) {
+    // Here, not when copying: it may fail, and then the resolve must go through memory.
+    if (EnsureDirectConvert(is_depth, msaa_samples != xenos::MSAASamples::k1X)) {
+      direct_resolve.converted = RunDirectConvert(direct_resolve);
+    }
+    if (!direct_resolve.converted) {
+      return std::nullopt;
+    }
   }
   return direct_resolve;
 }
@@ -1349,14 +1356,8 @@ void D3D12RenderTargetCache::PerformDirectResolve(const draw_state::ResolveReque
                                                   D3D12TextureCache& texture_cache,
                                                   bool is_memory_written) {
   if (direct_resolve.is_converted) {
-    // Converted into the scratch texture, then copied from there.
-    ID3D12Resource* converted = RunDirectConvert(direct_resolve);
-    if (!converted) {
-      REXGPU_ERROR("D3D12RenderTargetCache: Direct HDR/depth resolve conversion failed");
-      return;
-    }
-    texture_cache.CommitDirectResolve(resolve_info, converted, DXGI_FORMAT_UNKNOWN, 0, 0,
-                                      is_memory_written);
+    texture_cache.CommitDirectResolve(resolve_info, direct_resolve.converted, DXGI_FORMAT_UNKNOWN,
+                                      0, 0, is_memory_written);
     return;
   }
   auto& render_target = *static_cast<D3D12RenderTarget*>(direct_resolve.source.render_target);

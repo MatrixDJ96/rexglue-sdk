@@ -246,7 +246,12 @@ class VulkanTextureCache final : public TextureCache {
     }
 
     VkImageView GetView(bool is_signed, u32 host_swizzle, bool is_array = true);
-    VkImageView GetOrCreate3DAs2DImageView(bool is_signed, u32 host_swizzle);
+    /**
+     * Creates the 2D image of the first slice of a 3D texture for fetches of it as 2D, and loads it
+     * again when its memory was written. May record commands, unlike getting a view.
+     */
+    void Prepare3DAs2D();
+    VkImageView Get3DAs2DImageView(bool is_signed, u32 host_swizzle);
 
    private:
     union ViewKey {
@@ -297,8 +302,6 @@ class VulkanTextureCache final : public TextureCache {
 
     std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_;
     std::unique_ptr<VulkanTexture> texture_3d_as_2d_;
-    VkImageView image_view_3d_as_2d_unsigned_ = VK_NULL_HANDLE;
-    VkImageView image_view_3d_as_2d_signed_ = VK_NULL_HANDLE;
   };
 
   struct VulkanTextureBinding {
@@ -347,6 +350,9 @@ class VulkanTextureCache final : public TextureCache {
   void ShutdownScaledResolveBuffer();
 
   const HostFormatPair& GetHostFormatPair(TextureKey key) const;
+
+  /** Creates a texture, or with is_3d_as_2d the 2D image of a slice of a 3D one. */
+  std::unique_ptr<VulkanTexture> CreateTextureResource(TextureKey key, bool is_3d_as_2d);
 
   void GetTextureUsageMasks(VulkanTexture::Usage usage, VkPipelineStageFlags& stage_mask,
                             VkAccessFlags& access_mask, VkImageLayout& layout) const;
