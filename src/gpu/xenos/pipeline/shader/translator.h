@@ -101,6 +101,18 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
   virtual void ProcessCallInstruction(const ParsedCallInstruction& /*instr*/) {}
   virtual void ProcessReturnInstruction(const ParsedReturnInstruction& /*instr*/) {}
   virtual void ProcessJumpInstruction(const ParsedJumpInstruction& /*instr*/) {}
+
+  /**
+   * True when a predicated forward jump can be dropped without changing what
+   * runs: every control flow instruction in the range it would skip is a nop
+   * or a non-ending exec predicated on the OPPOSITE condition, nothing jumps
+   * or calls into the range, and no ALU instruction in the range writes the
+   * predicate. Emitting such a jump as a real branch only splits 2x2 quads -
+   * on Vulkan that made explicit-gradient texture fetches inside the range
+   * return garbage for some pixels of every quad (Fable II's green dot grid on
+   * glass, which bloom turned into a glow), so translators may skip it.
+   */
+  bool IsPredicatedJumpRedundant(const ParsedJumpInstruction& instr) const;
   /**
    * Memory exports for the eM# in export_eM must be performed regardless of the alloc type.
    *
