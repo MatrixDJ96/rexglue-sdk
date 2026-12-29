@@ -15,6 +15,7 @@
 #include <array>
 #include <fstream>
 #include <span>
+#include <vector>
 
 #include <rex/platform/file.h>
 #include <rex/types.h>
@@ -31,6 +32,29 @@ void WriteStorage(std::fstream& file, const std::filesystem::path& path,
   REQUIRE(rex::platform::OpenStorageFile(file, path));
   rex::platform::AppendStorageFile(file, kHeader.data(), sizeof(kHeader));
   rex::platform::AppendStorageFile(file, descriptions.data(), descriptions.size_bytes());
+}
+
+/** Reads the descriptions after the header of a storage file. */
+std::vector<u64> ReadStorage(std::fstream& file, const std::filesystem::path& path) {
+  file.flush();
+  std::vector<u64> descriptions((rex::platform::GetStorageFileSize(path) - sizeof(kHeader)) /
+                                sizeof(u64));
+  file.seekg(sizeof(kHeader));
+  REQUIRE(rex::platform::ReadStorageFile(file, descriptions.data(),
+                                         descriptions.size() * sizeof(u64)) ==
+          descriptions.size() * sizeof(u64));
+  return descriptions;
+}
+
+/** 0 is corrupted, from 100 on is obsolete, and a device supports either odd or even ones. */
+rex::gpu::pipeline_storage::DescriptionCounts Select(std::fstream& file,
+                                                     const std::filesystem::path& path,
+                                                     std::vector<u64>& descriptions,
+                                                     u64 supported_parity) {
+  return rex::gpu::pipeline_storage::SelectDescriptions(
+      file, path, sizeof(kHeader), descriptions, [](u64 stored) { return stored != 0; },
+      [](u64 stored) { return stored >= 100; },
+      [supported_parity](u64 stored) { return stored % 2 == supported_parity; });
 }
 
 }  // namespace
@@ -70,4 +94,68 @@ REX_TEST_CASE("Rewriting pipeline storage with no descriptions leaves only the h
                                                   std::span<const u64>());
   file.flush();
   CHECK(rex::platform::GetStorageFileSize(path) == sizeof(kHeader));
+}
+
+REX_TEST_CASE("Selecting stored pipelines keeps the unsupported ones on disk for other devices",
+              "[gpu]") {
+  rex::test::TempFolder folder;
+  const auto path = folder.path / "pipelines.xpso";
+  std::fstream file;
+  const std::vector<u64> stored = {1, 2, 3, 4, 5};
+  WriteStorage(file, path, stored);
+  std::vector<u64> descriptions = stored;
+  auto counts = Select(file, path, descriptions, 0);
+  CHECK(descriptions == std::vector<u64>{2, 4});
+  CHECK(counts.stored == 5);
+  CHECK(counts.unsupported == 3);
+  descriptions = ReadStorage(file, path);
+  CHECK(descriptions == stored);
+  counts = Select(file, path, descriptions, 1);
+  CHECK(descriptions == std::vector<u64>{1, 3, 5});
+  CHECK(counts.stored == 5);
+}
+
+REX_TEST_CASE("Selecting stored pipelines can leave none to create with a valid file", "[gpu]") {
+  rex::test::TempFolder folder;
+  const auto path = folder.path / "pipelines.xpso";
+  std::fstream file;
+  std::vector<u64> descriptions = {1, 3};
+  WriteStorage(file, path, descriptions);
+  const auto counts = Select(file, path, descriptions, 0);
+  CHECK(descriptions.empty());
+  CHECK(counts.stored == 2);
+  CHECK(ReadStorage(file, path) == std::vector<u64>{1, 3});
+}
+
+REX_TEST_CASE("Selecting stored pipelines removes the obsolete ones and stops at a corrupted one",
+              "[gpu]") {
+  rex::test::TempFolder folder;
+  const auto path = folder.path / "pipelines.xpso";
+  std::fstream file;
+  std::vector<u64> descriptions = {1, 100, 2, 101, 3, 0, 4};
+  WriteStorage(file, path, descriptions);
+  const auto counts = Select(file, path, descriptions, 0);
+  CHECK(descriptions == std::vector<u64>{2});
+  CHECK(counts.stored == 3);
+  CHECK(counts.unsupported == 2);
+  CHECK(counts.obsolete == 2);
+  CHECK(counts.corrupted == 2);
+  CHECK(ReadStorage(file, path) == std::vector<u64>{1, 2, 3});
+}
+
+REX_TEST_CASE("Selecting stored pipelines handles empty and corrupted first files", "[gpu]") {
+  rex::test::TempFolder folder;
+  const auto path = folder.path / "pipelines.xpso";
+  std::fstream file;
+  std::vector<u64> descriptions;
+  WriteStorage(file, path, descriptions);
+  CHECK(Select(file, path, descriptions, 0).stored == 0);
+  descriptions = {0, 2};
+  const auto corrupted_path = folder.path / "corrupted.xpso";
+  std::fstream corrupted_file;
+  WriteStorage(corrupted_file, corrupted_path, descriptions);
+  const auto counts = Select(corrupted_file, corrupted_path, descriptions, 0);
+  CHECK(descriptions.empty());
+  CHECK(counts.stored == 0);
+  CHECK(counts.corrupted == 2);
 }

@@ -21,7 +21,6 @@
 #include <cstring>
 #include <memory>
 #include <set>
-#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -210,6 +209,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
 
   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
+  // Includes the descriptions that this device does not support, which stay in the file.
+  size_t pipeline_storage_stored_count = 0;
   std::set<std::pair<u64, u64>> shader_translations_needed;
   auto pipeline_storage_file_path =
       shader_storage_shareable_root /
@@ -252,34 +253,25 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
               storage_.pipeline_file, pipeline_stored_descriptions.data(),
               pipeline_storage_expected_count * sizeof(PipelineStoredDescription)) /
           sizeof(PipelineStoredDescription));
-      size_t pipeline_storage_read_count = pipeline_stored_descriptions.size();
-      size_t pipeline_storage_kept_count = 0;
-      size_t pipeline_storage_skipped_unsupported_count = 0;
-      size_t pipeline_storage_skipped_generic_count = 0;
-      size_t pipeline_storage_skipped_corrupted_count = 0;
-      for (size_t i = 0; i < pipeline_storage_read_count; ++i) {
-        const PipelineStoredDescription pipeline_stored_description =
-            pipeline_stored_descriptions[i];
-        if (XXH3_64bits(&pipeline_stored_description.description,
-                        sizeof(pipeline_stored_description.description)) !=
-            pipeline_stored_description.description_hash) {
-          pipeline_storage_skipped_corrupted_count = pipeline_storage_read_count - i;
-          pipeline_storage_read_count = i;
-          break;
-        }
-        if (!IsPipelineSupported(pipeline_stored_description.description)) {
-          ++pipeline_storage_skipped_unsupported_count;
-          continue;
-        }
-        if (edram_fragment_shader_interlock &&
-            pipeline_stored_description.description.pixel_shader_hash &&
-            !SPIRVShaderTranslator::IsInterlockPixelModificationRequested(
-                SPIRVShaderTranslator::Modification(
-                    pipeline_stored_description.description.pixel_shader_modification))) {
-          ++pipeline_storage_skipped_generic_count;
-          continue;
-        }
-        pipeline_stored_descriptions[pipeline_storage_kept_count++] = pipeline_stored_description;
+      const pipeline_storage::DescriptionCounts counts = pipeline_storage::SelectDescriptions(
+          storage_.pipeline_file, storage_.pipeline_file_path, sizeof(pipeline_storage_file_header),
+          pipeline_stored_descriptions,
+          [](const PipelineStoredDescription& stored) {
+            return XXH3_64bits(&stored.description, sizeof(stored.description)) ==
+                   stored.description_hash;
+          },
+          [edram_fragment_shader_interlock](const PipelineStoredDescription& stored) {
+            return edram_fragment_shader_interlock && stored.description.pixel_shader_hash &&
+                   !SPIRVShaderTranslator::IsInterlockPixelModificationRequested(
+                       SPIRVShaderTranslator::Modification(
+                           stored.description.pixel_shader_modification));
+          },
+          [this](const PipelineStoredDescription& stored) {
+            return IsPipelineSupported(stored.description);
+          });
+      pipeline_storage_stored_count = counts.stored;
+      for (const PipelineStoredDescription& pipeline_stored_description :
+           pipeline_stored_descriptions) {
         shader_translations_needed.emplace(
             pipeline_stored_description.description.vertex_shader_hash,
             pipeline_stored_description.description.vertex_shader_modification);
@@ -289,21 +281,12 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
               pipeline_stored_description.description.pixel_shader_modification);
         }
       }
-      pipeline_stored_descriptions.resize(pipeline_storage_kept_count);
-      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_generic_count) {
-        // Truncating would keep the skipped descriptions on disk and drop later kept ones.
-        pipeline_storage::RewriteDescriptions(
-            storage_.pipeline_file, storage_.pipeline_file_path,
-            sizeof(pipeline_storage_file_header),
-            std::span<const PipelineStoredDescription>(pipeline_stored_descriptions));
-      }
-      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_generic_count ||
-          pipeline_storage_skipped_corrupted_count) {
+      if (counts.unsupported || counts.obsolete || counts.corrupted) {
         REXGPU_INFO(
-            "VulkanPipelineCache: Pipeline storage filtering kept {} descriptions (skipped {} "
-            "unsupported, {} generic interlock, {} corrupted)",
-            pipeline_storage_kept_count, pipeline_storage_skipped_unsupported_count,
-            pipeline_storage_skipped_generic_count, pipeline_storage_skipped_corrupted_count);
+            "VulkanPipelineCache: Pipeline storage filtering selected {} descriptions, {} left in "
+            "the file (skipped {} unsupported, {} generic interlock, {} corrupted)",
+            pipeline_stored_descriptions.size(), counts.stored, counts.unsupported, counts.obsolete,
+            counts.corrupted);
       }
     }
   }
@@ -527,8 +510,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   platform::ResetStorageFile(
       storage_.pipeline_file, storage_.pipeline_file_path,
       static_cast<u64>(sizeof(pipeline_storage_file_header) +
-                       sizeof(PipelineStoredDescription) * pipeline_stored_descriptions.size()));
-  if (pipeline_stored_descriptions.empty()) {
+                       sizeof(PipelineStoredDescription) * pipeline_storage_stored_count));
+  if (!pipeline_storage_stored_count) {
     platform::ResetStorageFile(storage_.pipeline_file, storage_.pipeline_file_path, 0);
     pipeline_storage_file_header.magic = pipeline_storage_magic;
     pipeline_storage_file_header.magic_api = pipeline_storage_magic_api;
