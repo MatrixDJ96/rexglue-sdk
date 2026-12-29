@@ -59,8 +59,9 @@ int XMAContext::Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr) 
   guest_ptr_ = guest_ptr;
 
   av_packet_ = av_packet_alloc();
-  REX_ASSERT(av_packet_ != nullptr);
-  av_packet_->buf = av_buffer_alloc(128 * 1024);
+  if (!av_packet_) {
+    REXAPU_FAIL(1, "XMAContext {}: Couldn't allocate packet", id);
+  }
 
   av_codec_ = avcodec_find_decoder(AV_CODEC_ID_XMAFRAMES);
   if (!av_codec_) {
@@ -105,13 +106,23 @@ bool XMAContext::Work() {
     return true;
   }
 
+  // RingBuffer divides by the capacity.
+  if (!data.output_buffer_block_count || !data.output_buffer_ptr) {
+    REXAPU_ERROR("XMAContext {}: Output buffer has no address or no blocks", GetID());
+    data.error_status = 4;
+    StoreContextMerged(data, initial_data, context_ptr);
+    return true;
+  }
+
   memory::RingBuffer output_rb = PrepareOutputRingBuffer(&data);
 
   if (data.IsConsumeOnlyContext()) {
     if (current_frame_remaining_subframes_ == 0) {
       return true;
     }
-    Consume(&output_rb, &data);
+    if (Consume(&output_rb, &data) > 0 && output_rb.IsEmpty()) {
+      data.output_buffer_valid = 0;
+    }
     data.output_buffer_write_offset = output_rb.GetWriteOffset() / kOutputBytesPerBlock;
     StoreContextMerged(data, initial_data, context_ptr);
     return true;
@@ -186,6 +197,9 @@ void XMAContext::ResetDecoderState() {
   if (av_context_) {
     av_context_->sample_rate = 0;
     av_context_->channels = 0;
+  }
+  if (av_packet_) {
+    av_packet_unref(av_packet_);
   }
   raw_frame_.fill(0);
   decoded_frame_.fill(0);
@@ -276,7 +290,8 @@ const u8* XMAContext::GetNextPacket(XMA_CONTEXT_DATA* data, u32 next_packet_inde
   }
 
   const u8 next_buffer_index = data->current_buffer ^ 1;
-  if (!data->IsInputBufferValid(next_buffer_index)) {
+  if (!data->IsInputBufferValid(next_buffer_index) ||
+      !data->GetInputBufferPacketCount(next_buffer_index)) {
     return nullptr;
   }
 
@@ -294,7 +309,7 @@ u32 XMAContext::GetNextPacketReadOffset(u8* buffer, u32 next_packet_index,
     u8* next_packet = buffer + size_t{next_packet_index} * kBytesPerPacket;
     const u32 packet_frame_offset = xma::GetPacketFrameOffset(next_packet);
 
-    if (packet_frame_offset <= kMaxFrameSizeInBits) {
+    if (packet_frame_offset < kBitsPerPacket) {
       return (next_packet_index * kBitsPerPacket) + packet_frame_offset;
     }
     next_packet_index++;
@@ -346,7 +361,7 @@ PacketFrame XMAContext::GetPacketInfo(u8* packet, u32 frame_offset) {
     }
 
     const u64 frame_size = stream.Peek(kBitsPerFrameHeader);
-    if (frame_size == 0 || frame_size == xma::kMaxFrameLength) {
+    if (frame_size < kBitsPerFrameHeader || frame_size == xma::kMaxFrameLength) {
       break;
     }
 
@@ -409,7 +424,12 @@ void XMAContext::StoreContextMerged(const XMA_CONTEXT_DATA& data,
   fresh.error_status = data.error_status;
   fresh.current_buffer = data.current_buffer;
 
-  fresh.Store(context_ptr);
+  // Only the DWORDs with decoder results. The read cursor of the output (DWORD 9), the buffer
+  // addresses and the rest belong to the title.
+  fresh.StoreWord(context_ptr, 4);
+  for (u32 i = 0; i < 3; ++i) {
+    fresh.StoreWord(context_ptr, i);
+  }
 }
 
 u8 XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data) {
@@ -417,46 +437,17 @@ u8 XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* da
     return 0;
   }
 
-  if (loop_frame_output_limit_ > 0) {
-    const u8 total_subframes = (kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo;
-    const u8 consumed = total_subframes - current_frame_remaining_subframes_;
-    if (consumed >= loop_frame_output_limit_) {
-      remaining_subframe_blocks_in_output_buffer_ -= data->output_buffer_padding;
-      current_frame_remaining_subframes_ = 0;
-      loop_frame_output_limit_ = 0;
-      return 0;
-    }
-  }
+  const u32 total_subframes = (kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo;
+  const DrainPlan plan = PlanDrain(total_subframes, current_frame_remaining_subframes_,
+                                   loop_frame_output_limit_, data->subframe_decode_count,
+                                   static_cast<u32>(remaining_subframe_blocks_in_output_buffer_),
+                                   data->output_buffer_padding);
+  output_rb->Write(raw_frame_.data() + size_t{plan.first} * kOutputBytesPerBlock,
+                   size_t{plan.count} * kOutputBytesPerBlock);
 
-  const u8 subframe_decode_count_min = std::max(static_cast<u32>(1), data->subframe_decode_count);
-  i8 subframes_to_write = std::min(static_cast<i8>(current_frame_remaining_subframes_),
-                                   static_cast<i8>(subframe_decode_count_min));
-
-  if (loop_frame_output_limit_ > 0) {
-    const u8 total_subframes = (kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo;
-    const u8 consumed = total_subframes - current_frame_remaining_subframes_;
-    const i8 remaining_until_limit = static_cast<i8>(loop_frame_output_limit_ - consumed);
-    if (subframes_to_write > remaining_until_limit) {
-      subframes_to_write = remaining_until_limit;
-    }
-  }
-
-  const i8 raw_frame_read_offset = static_cast<i8>(
-      static_cast<i32>((kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo) -
-      current_frame_remaining_subframes_);
-  REX_ASSERT(raw_frame_read_offset >= 0);
-
-  output_rb->Write(
-      raw_frame_.data() + static_cast<i64>(kOutputBytesPerBlock) * raw_frame_read_offset,
-      static_cast<size_t>(subframes_to_write) * kOutputBytesPerBlock);
-
-  const i8 headroom = (current_frame_remaining_subframes_ - subframes_to_write == 0)
-                          ? static_cast<i8>(data->output_buffer_padding)
-                          : i8{0};
-
-  remaining_subframe_blocks_in_output_buffer_ -= subframes_to_write + headroom;
-  current_frame_remaining_subframes_ -= subframes_to_write;
-  return static_cast<u8>(subframes_to_write);
+  remaining_subframe_blocks_in_output_buffer_ -= static_cast<i32>(plan.count + plan.reserved);
+  current_frame_remaining_subframes_ = static_cast<u8>(plan.pending);
+  return static_cast<u8>(plan.count);
 }
 
 int XMAContext::PrepareDecoder(int sample_rate, bool is_two_channel) {
@@ -467,29 +458,35 @@ int XMAContext::PrepareDecoder(int sample_rate, bool is_two_channel) {
       av_context_->channels != static_cast<int>(channels)) {
     REXAPU_DEV("XMAContext {}: Codec reinit, rate {} to {}, channels {} to {}", GetID(),
                av_context_->sample_rate, sample_rate, av_context_->channels, channels);
-    avcodec_free_context(&av_context_);
-    av_context_ = avcodec_alloc_context3(av_codec_);
+    // The old context stays until the new one is open, so a later kick can try again.
+    AVCodecContext* new_context = avcodec_alloc_context3(av_codec_);
+    if (!new_context) {
+      REXAPU_FAIL(-1, "XMAContext {}: Couldn't allocate context", GetID());
+    }
 
-    av_context_->sample_rate = sample_rate;
-    av_context_->channels = static_cast<int>(channels);
-    av_context_->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
+    new_context->sample_rate = sample_rate;
+    new_context->channels = static_cast<int>(channels);
+    new_context->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
 
-    if (avcodec_open2(av_context_, av_codec_, nullptr) < 0) {
+    if (avcodec_open2(new_context, av_codec_, nullptr) < 0) {
+      avcodec_free_context(&new_context);
       REXAPU_FAIL(-1, "XMAContext: Failed to reopen FFmpeg context");
     }
+    avcodec_free_context(&av_context_);
+    av_context_ = new_context;
     return 1;
   }
   return 0;
 }
 
 void XMAContext::PreparePacket(u32 frame_size, u32 frame_padding) {
-  av_packet_->data = xma_frame_.data();
+  av_packet_->data = av_packet_->buf->data;
   av_packet_->size = static_cast<int>(1 + ((frame_padding + frame_size) / 8) +
                                       (((frame_padding + frame_size) % 8) ? 1 : 0));
 
   auto padding_end = av_packet_->size * 8 - (8 + frame_padding + frame_size);
   REX_ASSERT(padding_end < 8);
-  xma_frame_[0] = ((frame_padding & 7) << 5) | ((padding_end & 7) << 2);
+  av_packet_->data[0] = ((frame_padding & 7) << 5) | ((padding_end & 7) << 2);
 }
 
 bool XMAContext::DecodePacket(AVCodecContext* av_context, const AVPacket* av_packet,
@@ -538,11 +535,6 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
 
   const bool is_loop_end_frame = IsAtLoopEnd(*data);
 
-  if (!data->output_buffer_block_count) {
-    REXAPU_ERROR("XMAContext {}: Received 0 for output_buffer_block_count!", GetID());
-    return;
-  }
-
   if (data->input_buffer_read_offset < kBitsPerPacketHeader) {
     data->input_buffer_read_offset = kBitsPerPacketHeader;
   }
@@ -554,6 +546,12 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
     REXAPU_ERROR("XMAContext {}: Input read offset {} is at or past the end of the input buffer",
                  GetID(), static_cast<u32>(data->input_buffer_read_offset));
     SwapInputBuffer(data);
+    return;
+  }
+
+  if (!data->GetCurrentInputBufferAddress()) {
+    REXAPU_ERROR("XMAContext {}: Input buffer marked valid but has null pointer!", GetID());
+    data->error_status = 4;
     return;
   }
 
@@ -569,21 +567,23 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
   const u32 packet_first_frame_offset = xma::GetPacketFrameOffset(packet);
   u32 relative_offset = data->input_buffer_read_offset % kBitsPerPacket;
 
-  if (relative_offset < packet_first_frame_offset) {
-    data->input_buffer_read_offset = (packet_index * kBitsPerPacket) + packet_first_frame_offset;
-    relative_offset = packet_first_frame_offset;
-  }
-
   const u8 skip_count = xma::GetPacketSkipCount(packet);
 
-  if (skip_count == 0xFF) {
-    u32 next_input_offset =
-        GetNextPacketReadOffset(current_input_buffer, packet_index + 1, current_input_packet_count);
+  // No frame starts in this packet.
+  if (skip_count == 0xFF || packet_first_frame_offset >= kBitsPerPacket) {
+    const u32 packet_step = skip_count == 0xFF ? 1 : skip_count + 1;
+    u32 next_input_offset = GetNextPacketReadOffset(
+        current_input_buffer, packet_index + packet_step, current_input_packet_count);
     if (next_input_offset == kBitsPerPacketHeader) {
       SwapInputBuffer(data);
     }
     data->input_buffer_read_offset = next_input_offset;
     return;
+  }
+
+  if (relative_offset < packet_first_frame_offset) {
+    data->input_buffer_read_offset = (packet_index * kBitsPerPacket) + packet_first_frame_offset;
+    relative_offset = packet_first_frame_offset;
   }
 
   PacketFrame packet_info = GetPacketInfo(packet, relative_offset);
@@ -625,6 +625,15 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
     return;
   }
 
+  // input_buffer_ holds this packet and the next one, and Copy doesn't check the length.
+  if (packet_info.current_frame_size < kBitsPerFrameHeader ||
+      packet_info.current_frame_size >
+          input_buffer_.size() * 8 - (relative_offset - kBitsPerPacketHeader)) {
+    REXAPU_ERROR("XMAContext {}: Invalid frame length {}", GetID(), packet_info.current_frame_size);
+    data->error_status = 4;
+    return;
+  }
+
   if (packet_info.IsLastFrameInPacket()) {
     if (stream.GetBitsRemaining() < packet_info.current_frame_size) {
       const u8* next_packet = GetNextPacket(data, next_packet_index, current_input_packet_count);
@@ -643,16 +652,34 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
       memory::BitStream(input_buffer_.data(), size_t{kBitsPerPacket - kBitsPerPacketHeader} * 2);
   stream.SetOffset(relative_offset - kBitsPerPacketHeader);
 
-  xma_frame_.fill(0);
+  // A byte with the bit offset, the frame, and the zeroes FFmpeg may read after it. The packet owns
+  // them, so they can be written again only once the decoder holds no reference.
+  constexpr size_t kPacketBufferSize =
+      1 + size_t{kBytesPerPacketData} * 2 + AV_INPUT_BUFFER_PADDING_SIZE;
+  if (!av_packet_->buf || !av_buffer_is_writable(av_packet_->buf)) {
+    av_packet_unref(av_packet_);
+    av_packet_->buf = av_buffer_alloc(kPacketBufferSize);
+    if (!av_packet_->buf) {
+      REXAPU_ERROR("XMAContext {}: Couldn't allocate packet buffer", GetID());
+      data->error_status = 4;
+      return;
+    }
+  }
+  std::memset(av_packet_->buf->data, 0, kPacketBufferSize);
 
   const u32 padding_start =
-      static_cast<u8>(stream.Copy(xma_frame_.data() + 1, packet_info.current_frame_size));
+      static_cast<u8>(stream.Copy(av_packet_->buf->data + 1, packet_info.current_frame_size));
 
   decoded_frame_.fill(0);
 
-  if (PrepareDecoder(data->sample_rate, static_cast<bool>(data->is_stereo)) == 1) {
+  const int prepared = PrepareDecoder(data->sample_rate, static_cast<bool>(data->is_stereo));
+  if (prepared != 0) {
     // A reopened codec restarts its output, so the carried tail is stale.
     carry_valid_ = false;
+  }
+  if (prepared < 0) {
+    data->error_status = 4;
+    return;
   }
   PreparePacket(packet_info.current_frame_size, padding_start);
   const bool decoded = DecodePacket(av_context_, av_packet_, av_frame_);
@@ -704,13 +731,14 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
 
   if (next_input_offset == kBitsPerPacketHeader) {
     SwapInputBuffer(data);
-    if (data->IsAnyInputBufferValid()) {
+    // Decode reports a null address.
+    if (data->IsAnyInputBufferValid() && data->GetCurrentInputBufferAddress()) {
       next_input_offset = xma::GetPacketFrameOffset(
           GetAddressSpace()->TranslatePhysical(data->GetCurrentInputBufferAddress()));
 
-      if (next_input_offset > kMaxFrameSizeInBits) {
-        SwapInputBuffer(data);
-        return;
+      // Decode passes over a packet in which no frame starts.
+      if (next_input_offset >= kBitsPerPacket) {
+        next_input_offset = kBitsPerPacketHeader;
       }
     }
   }

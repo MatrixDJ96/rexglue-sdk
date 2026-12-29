@@ -32,7 +32,7 @@ size_t memory::BitStream::GetBitsRemaining() const {
 }
 
 u64 memory::BitStream::Peek(size_t num_bits) {
-  // A 64 bit load holds at most 57 bits at any bit offset.
+  // 8 bytes hold at most 57 bits at any bit offset.
   REX_ASSERT(!(num_bits > 57));
   REX_ASSERT(!(offset_bits_ + num_bits > size_bits_));
   if (num_bits == 0) {
@@ -42,9 +42,14 @@ u64 memory::BitStream::Peek(size_t num_bits) {
   size_t offset_bytes = offset_bits_ >> 3;
   size_t rel_offset_bits = offset_bits_ - (offset_bytes << 3);
 
-  u64 bits = memory::load<be_u64>(buffer_ + offset_bytes);
+  // Only the bytes that hold the bits: a 64 bit load could read past the end of the buffer.
+  const size_t num_bytes = (rel_offset_bits + num_bits + 7) >> 3;
+  u64 bits = 0;
+  for (size_t i = 0; i < num_bytes; ++i) {
+    bits = (bits << 8) | buffer_[offset_bytes + i];
+  }
 
-  bits >>= 64 - (rel_offset_bits + num_bits);
+  bits >>= num_bytes * 8 - (rel_offset_bits + num_bits);
 
   bits &= (1ULL << num_bits) - 1;
 

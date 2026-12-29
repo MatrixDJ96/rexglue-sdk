@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -722,4 +723,182 @@ REX_TEST_CASE("XMAContext::Work continues in the second input buffer after the f
   CHECK(after.input_buffer_1_valid == 1);
   CHECK(after.current_buffer == 1);
   CHECK(after.output_buffer_write_offset == 2);
+}
+
+REX_TEST_CASE("An XMA drain never writes over unread blocks or charges the padding twice",
+              "[kernel][xma]") {
+  using rex::u32;
+  for (u32 total : {4u, 8u}) {
+    for (u32 pending = 1; pending <= total; ++pending) {
+      for (u32 limit = 0; limit <= total; ++limit) {
+        for (u32 free = 0; free <= 10; ++free) {
+          for (u32 requested : {0u, 1u, 2u, 4u, 8u, 15u}) {
+            const auto part = rex::kernel::PlanDrain(total, pending, limit, requested, free, 2);
+            const u32 end = limit ? limit : total;
+            const u32 allowed = part.first >= end ? 0 : end - part.first;
+            REQUIRE(part.first == total - pending);
+            REQUIRE(part.count == std::min({allowed, free, std::max(1u, requested)}));
+            REQUIRE(part.count + part.reserved <= free);
+            REQUIRE(part.pending == (part.count == allowed ? 0u : pending - part.count));
+            if (part.pending) {
+              REQUIRE(part.reserved == 0);
+            }
+            const auto rest = rex::kernel::PlanDrain(total, part.pending, limit, 15, 12, 2);
+            REQUIRE(part.count + rest.count == allowed);
+            REQUIRE(part.reserved + rest.reserved <= 2);
+            REQUIRE(rest.pending == 0);
+          }
+        }
+      }
+    }
+  }
+
+  const auto dropped = rex::kernel::PlanDrain(4, 6, 0, 1, 8, 2);
+  CHECK(dropped.count == 0);
+  CHECK(dropped.pending == 0);
+}
+
+REX_TEST_CASE("Storing one word of an XMA context leaves the others alone", "[kernel][xma]") {
+  const GuestBytes zeros{};
+  for (rex::u32 index = 0; index < zeros.size() / 4; ++index) {
+    CAPTURE(index);
+    alignas(16) GuestBytes context = ContextBytes();
+    GuestBytes expected = context;
+    StoreBigEndian(expected, std::size_t{index} * 4, 0);
+    rex::kernel::XMA_CONTEXT_DATA(zeros.data()).StoreWord(context.data(), index);
+    CHECK(context == expected);
+  }
+}
+
+namespace {
+
+// A mono context with two input packets, set up as XMAContext::Work reads it.
+struct WorkContext {
+  rex::test::KernelFixture fixture;
+  rex::kernel::GuestAddressSpace* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  rex::u32 in_addr = AllocPhysicalZero(memory, 2 * rex::kernel::XMAContext::kBytesPerPacket);
+  rex::u32 out_addr = AllocPhysicalZero(memory, 2048);
+  rex::kernel::XMAContext context;
+
+  WorkContext() {
+    REQUIRE(context.Setup(0, memory, ctx_addr) == 0);
+    context.SetAllocated(true);
+  }
+
+  rex::u8* Packet(rex::u32 index) {
+    return memory->TranslateVirtual<rex::u8*>(in_addr) +
+           std::size_t{index} * rex::kernel::XMAContext::kBytesPerPacket;
+  }
+
+  rex::kernel::XMA_CONTEXT_DATA Load() {
+    return rex::kernel::XMA_CONTEXT_DATA(memory->TranslateVirtual(ctx_addr));
+  }
+
+  rex::kernel::XMA_CONTEXT_DATA MakeData() {
+    rex::kernel::XMA_CONTEXT_DATA data = Load();
+    data.input_buffer_0_ptr = memory->GetPhysicalAddress(in_addr);
+    data.input_buffer_0_packet_count = 2;
+    data.input_buffer_0_valid = 1;
+    data.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacketHeader;
+    data.output_buffer_ptr = memory->GetPhysicalAddress(out_addr);
+    data.output_buffer_block_count = 3;
+    data.output_buffer_padding = 1;
+    data.output_buffer_valid = 1;
+    data.subframe_decode_count = 1;
+    data.sample_rate = 3;
+    return data;
+  }
+
+  rex::kernel::XMA_CONTEXT_DATA Kick(rex::kernel::XMA_CONTEXT_DATA data) {
+    data.Store(memory->TranslateVirtual(ctx_addr));
+    context.Enable();
+    REQUIRE(context.Work());
+    return Load();
+  }
+};
+
+}  // namespace
+
+REX_TEST_CASE("XMAContext::Work without input writes only the free blocks and keeps the rest",
+              "[kernel][xma]") {
+  WorkContext work;
+  WriteSilentFrames(work.Packet(0), 3);
+  rex::kernel::XMA_CONTEXT_DATA data = work.Kick(work.MakeData());
+  // Two of the four subframes of a frame are written, two are pending.
+  REQUIRE(data.output_buffer_write_offset == 2);
+
+  data.input_buffer_0_valid = 0;
+  data.input_buffer_0_packet_count = 0;
+  data.subframe_decode_count = 4;
+  data = work.Kick(data);
+  CHECK(data.output_buffer_write_offset == 0);
+  CHECK(data.output_buffer_valid == 0);
+
+  data.output_buffer_read_offset = 1;
+  data.output_buffer_valid = 1;
+  data = work.Kick(data);
+  CHECK(data.output_buffer_write_offset == 1);
+  CHECK(data.output_buffer_valid == 0);
+
+  data.output_buffer_read_offset = 0;
+  data.output_buffer_valid = 1;
+  data = work.Kick(data);
+  CHECK(data.output_buffer_write_offset == 1);
+}
+
+REX_TEST_CASE("XMAContext::Work reports an output buffer without blocks", "[kernel][xma]") {
+  WorkContext work;
+  rex::kernel::XMA_CONTEXT_DATA data = work.MakeData();
+  data.output_buffer_block_count = 0;
+  const rex::kernel::XMA_CONTEXT_DATA after = work.Kick(data);
+  CHECK(after.error_status == 4);
+}
+
+REX_TEST_CASE("XMAContext::Work rejects a frame shorter than its header or longer than two packets",
+              "[kernel][xma]") {
+  for (rex::u32 length : {1u, 14u, 0x7FFEu}) {
+    CAPTURE(length);
+    WorkContext work;
+    WriteBits(work.Packet(0), rex::kernel::XMAContext::kBitsPerPacketHeader, length,
+              rex::kernel::XMAContext::kBitsPerFrameHeader);
+    const rex::kernel::XMA_CONTEXT_DATA after = work.Kick(work.MakeData());
+    CHECK(after.error_status == 4);
+    CHECK(after.output_buffer_write_offset == 0);
+  }
+}
+
+REX_TEST_CASE("XMAContext::Work passes over a packet in which no frame starts", "[kernel][xma]") {
+  WorkContext work;
+  // A first frame offset of 0x7FFF.
+  WriteBits(work.Packet(0), 6, 0x7FFF, 15);
+  WriteSilentFrames(work.Packet(1), 3);
+  const rex::kernel::XMA_CONTEXT_DATA after = work.Kick(work.MakeData());
+  CHECK(after.error_status == 0);
+  CHECK(after.input_buffer_0_valid == 1);
+  CHECK(after.input_buffer_read_offset == rex::kernel::XMAContext::kBitsPerPacket +
+                                              rex::kernel::XMAContext::kBitsPerPacketHeader +
+                                              2 * kSilentFrameBits);
+  CHECK(after.output_buffer_write_offset == 2);
+}
+
+REX_TEST_CASE("XMAContext::Work keeps a next buffer whose first packet starts no frame",
+              "[kernel][xma]") {
+  WorkContext work;
+  WriteSilentFrames(work.Packet(0), 1);
+  const rex::u32 next_addr =
+      AllocPhysicalZero(work.memory, 2 * rex::kernel::XMAContext::kBytesPerPacket);
+  auto* next = work.memory->TranslateVirtual<rex::u8*>(next_addr);
+  WriteBits(next, 6, 0x7FFF, 15);
+  WriteSilentFrames(next + rex::kernel::XMAContext::kBytesPerPacket, 3);
+  rex::kernel::XMA_CONTEXT_DATA data = work.MakeData();
+  data.input_buffer_0_packet_count = 1;
+  data.input_buffer_1_ptr = work.memory->GetPhysicalAddress(next_addr);
+  data.input_buffer_1_packet_count = 2;
+  data.input_buffer_1_valid = 1;
+  data = work.Kick(data);
+  CHECK(data.error_status == 0);
+  CHECK(data.input_buffer_0_valid == 0);
+  CHECK(data.input_buffer_1_valid == 1);
+  CHECK(data.current_buffer == 1);
 }

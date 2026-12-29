@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <mutex>
@@ -116,6 +117,15 @@ struct XMA_CONTEXT_DATA {
                           sizeof(XMA_CONTEXT_DATA) / 4);
   }
 
+  /**
+   * Stores one DWORD, for a side that changed only that one. The title and the decoder can write at
+   * the same time, and a full store would put back old values of the other side's words.
+   */
+  void StoreWord(void* ptr, u32 index) const {
+    memory::copy_and_swap(reinterpret_cast<u32*>(ptr) + index,
+                          reinterpret_cast<const u32*>(this) + index, 1);
+  }
+
   /** Takes the five loop fields from the title's loop data, every other field keeps its value. */
   void SetLoopData(const XMA_LOOP_DATA& loop_data) {
     loop_start = loop_data.loop_start;
@@ -159,6 +169,42 @@ struct PacketFrame {
   bool IsLastFrameInPacket() const { return frame_count == 0 || current_frame == frame_count - 1; }
 };
 
+/** What one drain takes from the pending frame, in 256 byte output blocks. */
+struct DrainPlan {
+  u32 first;    /**< First block to write */
+  u32 count;    /**< Blocks to write */
+  u32 pending;  /**< Blocks left for the next drain */
+  u32 reserved; /**< Padding blocks, charged when the frame is done */
+};
+
+/**
+ * Plans a drain that never writes over blocks the title has not read.
+ *
+ * @param total Blocks of a whole frame.
+ * @param pending Blocks of the frame not written yet.
+ * @param limit Blocks of the frame that may be output, 0 for all.
+ * @param requested Blocks the title asks for, at least 1 is taken.
+ * @param free Free blocks in the output ring.
+ * @param padding Extra output blocks reserved per frame.
+ */
+constexpr DrainPlan PlanDrain(u32 total, u32 pending, u32 limit, u32 requested, u32 free,
+                              u32 padding) {
+  // More than a frame is left only if the title made a stereo context mono: drop it.
+  if (pending == 0 || pending > total) {
+    return {0, 0, 0, 0};
+  }
+  const u32 first = total - pending;
+  const u32 end = limit ? std::min(total, limit) : total;
+  if (first >= end) {
+    return {first, 0, 0, std::min(free, padding)};
+  }
+  const u32 count = std::min({end - first, std::max(requested, u32{1}), free});
+  if (first + count < end) {
+    return {first, count, pending - count, 0};
+  }
+  return {first, count, 0, std::min(free - count, padding)};
+}
+
 static constexpr int kIdToSampleRate[4] = {24000, 32000, 44100, 48000};
 
 /**
@@ -182,7 +228,6 @@ class XMAContext {
 
   static const u32 kOutputBytesPerBlock = 256;
   static const u32 kOutputMaxSizeBytes = 31 * kOutputBytesPerBlock;
-  static const u32 kMaxFrameSizeInBits = 0x4000 - kBitsPerPacketHeader;
 
   /**
    * Start padding the bitstream declares, which the xmaframes decoder emits as output.
@@ -297,8 +342,6 @@ class XMAContext {
 
   /** Holds two packets of data for split frame handling. */
   std::array<u8, size_t{kBytesPerPacketData} * 2> input_buffer_;
-  /** First byte holds the bit offset */
-  std::array<u8, 1 + 4096> xma_frame_;
   /** Realigned output frame built from carry_frame_ and decoded_frame_, up to two channels. */
   std::array<u8, size_t{kBytesPerFrameChannel} * 2> raw_frame_;
   /** Freshly decoded block, before start padding realignment */

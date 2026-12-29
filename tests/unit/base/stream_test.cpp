@@ -317,6 +317,46 @@ REX_TEST_CASE("BitStream maximum bits (57)", "[base][stream][bitstream]") {
   CHECK(stream.Read(57) == expected);
 }
 
+REX_TEST_CASE("BitStream reads up to the last bit of its buffer", "[base][stream][bitstream]") {
+  std::array<u8, 3> buffer = {0x12, 0x34, 0x57};
+  rex::memory::BitStream stream(buffer.data(), buffer.size() * 8);
+
+  stream.SetOffset(9);
+  CHECK(stream.Read(15) == 0x3457);
+  stream.SetOffset(23);
+  CHECK(stream.Read(1) == 1);
+}
+
+REX_TEST_CASE("BitStream Copy takes only the bits asked for", "[base][stream][bitstream]") {
+  // The payloads of two XMA packets.
+  constexpr u32 kPayload = 2044;
+  std::array<u8, size_t{kPayload} * 2> bytes{};
+  for (u32 i = 0; i < bytes.size(); ++i) {
+    bytes[i] = static_cast<u8>((i * 73 + 19) ^ (i >> 3));
+  }
+  const auto bit = [&](u32 k) { return (bytes[k / 8] >> (7 - k % 8)) & 1u; };
+  for (u32 left = 0; left < 8; ++left) {
+    for (u32 start : {0u, 57u, kPayload - 4, kPayload - 3, kPayload - 2, kPayload - 1}) {
+      for (u32 length : {15u, 16u, 17u, 31u, 32u, 33u, 511u, 2048u, 16351u, 16352u, 32688u}) {
+        const u32 offset = start * 8 + left;
+        if (offset + length > bytes.size() * 8) {
+          continue;
+        }
+        CAPTURE(offset, length);
+        std::array<u8, size_t{kPayload} * 2 + 1> actual{};
+        std::array<u8, size_t{kPayload} * 2 + 1> expected{};
+        for (u32 k = 0; k < length; ++k) {
+          expected[(k + left) / 8] |= static_cast<u8>(bit(offset + k) << (7 - (k + left) % 8));
+        }
+        BitStream stream(bytes.data(), bytes.size() * 8);
+        stream.SetOffset(offset);
+        REQUIRE(stream.Copy(actual.data(), length) == left);
+        REQUIRE(actual == expected);
+      }
+    }
+  }
+}
+
 REX_TEST_CASE("BitStream GetBitsRemaining decreases", "[base][stream][bitstream]") {
   std::array<u8, 16> buffer{};
   rex::memory::BitStream stream(buffer.data(), 64);
