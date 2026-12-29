@@ -22,6 +22,7 @@
 #include "gpu/xenos/shared_memory.h"
 #include "gpu/xenos/frame_events.h"
 #include "gpu/xenos/physical_memory.h"
+#include "gpu/xenos/shared_memory_upload_ranges.h"
 #include <rex/hash.h>
 #include <rex/math.h>
 #include <rex/memory.h>
@@ -586,17 +587,7 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
                                       [[maybe_unused]] size_t request_count) {
   upload_ranges_.clear();
   auto append_upload_range = [this](u32 page_start, u32 page_count) {
-    if (!page_count) {
-      return;
-    }
-    if (!upload_ranges_.empty()) {
-      std::pair<u32, u32>& last_upload_range = upload_ranges_.back();
-      if (last_upload_range.first + last_upload_range.second == page_start) {
-        last_upload_range.second += page_count;
-        return;
-      }
-    }
-    upload_ranges_.emplace_back(page_start, page_count);
+    AppendUploadPageRange(upload_ranges_, page_start, page_count);
   };
   {
     auto lock = AcquireLock();
