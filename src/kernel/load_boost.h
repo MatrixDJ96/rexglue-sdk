@@ -28,8 +28,7 @@ namespace rex::kernel {
  * rate and, only while a load runs, briefly runs the guest clock faster when
  *   - the game thread mostly sleeps (idle_boost), or
  *   - no frame is presented for a while (stall_boost),
- * so guest-time waits and timeouts end sooner. The monitor thread sleeps and the
- * per-read/per-sleep bookkeeping is skipped while it is off.
+ * so guest-time waits and timeouts end sooner.
  */
 class LoadBoostPolicy {
  public:
@@ -48,12 +47,15 @@ class LoadBoostPolicy {
     f64 stall_boost = 8.0; /**< 1 or less for off. */
     std::chrono::seconds idle_boost_window{30};
     std::chrono::seconds stall_boost_max{15};
+    u64 load_timer_start_mb = 20;
+    std::chrono::seconds load_timer_quiet{5};
+    bool log_progress = false; /**< Logs a running load every 5 seconds. */
   };
 
   /** Takes a sample, at most kWindow after the one before, and returns the guest time scalar. */
   f64 Update(const Sample& sample, const Config& config);
 
-  /** Ends a running boost and forgets the load, for when faster_loading is turned off. */
+  /** Ends a running boost and forgets the load, for when every setting that uses it is off. */
   void Stop(TimePoint now);
 
   static constexpr std::chrono::milliseconds kWindow{250};
@@ -61,6 +63,8 @@ class LoadBoostPolicy {
  private:
   enum class Boost : u8 { kNone, kIdle, kStall };
 
+  /** Finds the start and the end of a load and logs the [load-timer] lines. */
+  void UpdateLoad(const Sample& sample, u64 read, const Config& config);
   void UpdateWindow(const Sample& sample, const Config& config);
   void StartBoost(Boost boost, f64 scalar, TimePoint now);
   void EndBoost(const char* reason, TimePoint now);
@@ -70,19 +74,27 @@ class LoadBoostPolicy {
   TimePoint boost_since_;
 
   bool started_ = false;
-  Sample window_;               /**< The sample that ended the last window. */
-  std::array<u64, 4> recent_{}; /**< Bytes read in the last 4 windows, a ring. */
+  Sample window_; /**< The sample that ended the last window. */
+  struct Window {
+    TimePoint start{};
+    u64 read = 0; /**< Bytes. */
+  };
+  std::array<Window, 4> recent_{}; /**< The last 4 windows, a ring. */
   size_t next_recent_ = 0;
   u32 idle_hits_ = 0;
 
   /**
-   * A load starts when 20 MiB are read within one second and ends after 5 seconds
-   * without reads. While a load runs it keeps the "load session" open, which is
-   * what lets the boosts act (they only run in a session).
+   * A load starts when load_timer_start_mb are read within one second and ends after
+   * load_timer_quiet_s seconds without reads. While a load runs it keeps the "load session" open,
+   * which is what lets the boosts act (they only run in a session).
    */
   bool loading_ = false;
   TimePoint load_start_{};
   TimePoint last_read_;
+  TimePoint last_progress_;
+  u64 load_start_bytes_ = 0;
+  u64 last_read_bytes_ = 0; /**< The bytes read since the title started, at last_read_. */
+  u32 load_count_ = 0;
   /** Until when a load session counts as running. */
   TimePoint load_session_until_{};
 
@@ -95,7 +107,7 @@ class LoadBoostPolicy {
 class LoadBoost : public NonCopyable {
  public:
   /**
-   * Starts the sampling thread, which sleeps while faster_loading is off.
+   * Starts the sampling thread, which sleeps while faster_loading and load_timer are off.
    *
    * @param settings The settings to follow, which outlive the object.
    */
@@ -141,7 +153,7 @@ class LoadBoost : public NonCopyable {
   std::atomic<Ticks> last_swap_{0};
   std::mutex mutex_; /**< Held to set on_, so that the thread can't miss the change. */
   std::condition_variable_any wake_;
-  std::atomic<bool> on_{false};
+  std::atomic<bool> on_{false}; /**< faster_loading or load_timer is on. */
   ScopeGuard on_change_;
   std::jthread thread_; /**< Last, so that it ends before the rest is destroyed. */
 };

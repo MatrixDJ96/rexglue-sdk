@@ -59,6 +59,15 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
               "faster_loading: give up and return to normal speed after a boost has run this many "
               "seconds",
               Range{1, 3600});
+  REX_SETTING(bool, load_timer, false,
+              "Diagnostic: time loads and log [load-timer] lines (also runs while faster_loading "
+              "is on). A load is a stretch of heavy disk reading (load_timer_start_mb in one "
+              "second) that ends after load_timer_quiet_s seconds without reads");
+  REX_SETTING(u32, load_timer_start_mb, 20,
+              "MB read within one second that start a load (load_timer, faster_loading)",
+              Range{1, 4096});
+  REX_SETTING(u32, load_timer_quiet_s, 5,
+              "Seconds without reads that end a load (load_timer, faster_loading)", Range{1, 3600});
   REX_SETTING(std::string, idle_boost_thread, "GameThread",
               "Name of the guest thread whose sleep starts idle_boost", kLockedInGame);
 

@@ -7,7 +7,12 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <chrono>
+#include <string>
+#include <vector>
+
+#include <rex/logging/logger.h>
 
 #include "base/app_harness.h"
 #include "kernel/load_boost.h"
@@ -48,8 +53,24 @@ struct Title {
 /** Drops the lines a boost logs with the app, so that no later test finds them in its sink. */
 struct LogSession {
   rex::test::HarnessApp app;
-  LogSession() { REQUIRE(app.Start()); }
-  ~LogSession() { app.Finish(); }
+  rex::log::LogCaptureSink sink;
+  rex::ScopeGuard sink_guard;
+  LogSession() {
+    REQUIRE(app.Start());
+    sink_guard = REX_LOGGER().AddSink(sink);
+  }
+  ~LogSession() {
+    sink_guard.Reset();
+    app.Finish();
+  }
+
+  /** Counts the lines that hold a text. */
+  long Count(const std::string& text) {
+    std::vector<rex::log::CapturedMessage> entries;
+    sink.CopySince(0, entries);
+    return static_cast<long>(std::ranges::count_if(
+        entries, [&](const auto& entry) { return entry.text.find(text) != std::string::npos; }));
+  }
 };
 
 }  // namespace
@@ -136,4 +157,35 @@ REX_TEST_CASE("The limits of the boosts follow their settings", "[kernel][load_b
   CHECK(title.Run(1s, 0, 0.9, true) == 1.0);
   CHECK(title.Run(2s, 0, 0.0, false) == 8.0);
   CHECK(title.Run(2s, 0, 0.0, false) == 1.0);
+}
+
+REX_TEST_CASE("The load timer logs a load from its first read to its last",
+              "[kernel][load_boost]") {
+  LogSession session;
+  Title title;
+  title.config = {.idle_boost = 1.0, .stall_boost = 1.0, .log_progress = true};
+  title.Run(3s, 0, 0.0, true);
+  title.Run(6s, 100, 0.0, true);
+  CHECK(session.Count("[load-timer] #1 START at ") == 1);
+  CHECK(session.Count("faster_loading") == 0);
+  CHECK(session.Count("[load-timer] #1 ... 5.") == 1);
+  CHECK(session.Count("[load-timer] #1 END") == 0);
+  title.Run(6s, 0, 0.0, true);
+  CHECK(session.Count("[load-timer] #1 END: 6.") == 1);
+  CHECK(session.Count("), 600 MB read") == 1);
+}
+
+REX_TEST_CASE("The limits of a load follow their settings", "[kernel][load_boost]") {
+  LogSession session;
+  Title title;
+  title.config.load_timer_start_mb = 200;
+  title.config.load_timer_quiet = 1s;
+  title.Run(3s, 100, 0.0, true);
+  CHECK(session.Count("START") == 0);
+  title.config.load_timer_start_mb = 50;
+  title.Run(1s, 100, 0.0, true);
+  CHECK(session.Count("START") == 1);
+  CHECK(session.Count("faster_loading: idle_boost=16 stall_boost=8") == 1);
+  title.Run(2s, 0, 0.0, true);
+  CHECK(session.Count("END") == 1);
 }

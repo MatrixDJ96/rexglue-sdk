@@ -8,7 +8,9 @@
 #include "kernel/load_boost.h"
 
 #include <algorithm>
-#include <numeric>
+#include <ctime>
+#include <format>
+#include <string>
 
 #include <rex/chrono.h>
 #include <rex/platform/thread.h>
@@ -23,12 +25,8 @@ using namespace std::chrono_literals;
 
 constexpr u64 kMiB = 1024 * 1024;
 
-/** Read within one second, they start a load. */
-constexpr u64 kLoadStartBytes = 20 * kMiB;
 /** Fewer in a window count as no reading. */
 constexpr u64 kReadingBytes = 64 * 1024;
-/** Time without reads that ends a load. */
-constexpr auto kLoadQuiet = 5s;
 /** The load session stays open this long after the last check. */
 constexpr auto kLoadSessionTail = 15s;
 /** The game thread is idle when it sleeps for this share of a window and reads stay low. */
@@ -39,6 +37,30 @@ constexpr u32 kIdleHits = 2;
 /** A gap this long between presented frames is a stall: it starts stall_boost. */
 constexpr auto kStallGap = 250ms;
 constexpr auto kSamplePeriod = 20ms;
+constexpr auto kLoadProgressPeriod = 5s;
+
+f64 Seconds(std::chrono::steady_clock::duration time) {
+  return std::chrono::duration<f64>(time).count();
+}
+
+f64 Megabytes(u64 bytes) {
+  return static_cast<f64>(bytes) / static_cast<f64>(kMiB);
+}
+
+/** Returns the local time of day some time ago, such as 21:04:05.678. */
+std::string WallClock(std::chrono::steady_clock::duration ago) {
+  const auto at = std::chrono::time_point_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now() - ago);
+  const std::time_t time = std::chrono::system_clock::to_time_t(at);
+  std::tm local{};
+#if REX_PLATFORM_WIN32
+  localtime_s(&local, &time);
+#else
+  localtime_r(&time, &local);
+#endif
+  return std::format("{:02}:{:02}:{:02}.{:03}", local.tm_hour, local.tm_min, local.tm_sec,
+                     at.time_since_epoch().count() % 1000);
+}
 
 }  // namespace
 
@@ -52,7 +74,7 @@ void LoadBoostPolicy::EndBoost(const char* reason, TimePoint now) {
   if (boost_ == Boost::kNone) {
     return;
   }
-  const f64 real_s = std::chrono::duration<f64>(now - boost_since_).count();
+  const f64 real_s = Seconds(now - boost_since_);
   REXKRNL_WARN("[{}] OFF ({}) after {:.2f} s real, {:.2f} s of game time",
                boost_ == Boost::kIdle ? "idle-boost" : "stall-boost", reason, real_s,
                real_s * scalar_);
@@ -63,33 +85,72 @@ void LoadBoostPolicy::EndBoost(const char* reason, TimePoint now) {
 void LoadBoostPolicy::Stop(TimePoint now) {
   EndBoost("faster_loading off", now);
   const u32 stall_count = stall_count_;
+  const u32 load_count = load_count_;
   *this = {};
   stall_count_ = stall_count;
+  load_count_ = load_count;
+}
+
+void LoadBoostPolicy::UpdateLoad(const Sample& sample, u64 read, const Config& config) {
+  recent_[next_recent_] = {.start = window_.now, .read = read};
+  next_recent_ = (next_recent_ + 1) % recent_.size();
+  u64 last_second = 0;
+  for (const Window& window : recent_) {
+    last_second += window.read;
+  }
+  if (!loading_) {
+    if (last_second < config.load_timer_start_mb * kMiB) {
+      return;
+    }
+    // The load began with the oldest window of the last second that saw reads.
+    size_t first = next_recent_;
+    while (recent_[first].read == 0) {
+      first = (first + 1) % recent_.size();
+    }
+    loading_ = true;
+    ++load_count_;
+    load_start_ = recent_[first].start;
+    load_start_bytes_ = sample.read_bytes - last_second;
+    last_read_ = sample.now;
+    last_read_bytes_ = sample.read_bytes;
+    last_progress_ = sample.now;
+    const bool boosts = config.idle_boost > 1.0 || config.stall_boost > 1.0;
+    REXKRNL_WARN("[load-timer] #{} START at {} ({:.1f} MB read in 1 s){}", load_count_,
+                 WallClock(sample.now - load_start_), Megabytes(last_second),
+                 boosts ? std::format(" faster_loading: idle_boost={} stall_boost={}",
+                                      config.idle_boost, config.stall_boost)
+                        : std::string());
+  } else {
+    if (read >= kReadingBytes) {
+      last_read_ = sample.now;
+      last_read_bytes_ = sample.read_bytes;
+    }
+    if (config.log_progress && sample.now - last_progress_ >= kLoadProgressPeriod) {
+      last_progress_ = sample.now;
+      REXKRNL_WARN("[load-timer] #{} ... {:.1f} s so far, {:.0f} MB read", load_count_,
+                   Seconds(sample.now - load_start_),
+                   Megabytes(sample.read_bytes - load_start_bytes_));
+    }
+    if (sample.now - last_read_ >= config.load_timer_quiet) {
+      loading_ = false;
+      REXKRNL_WARN("[load-timer] #{} END: {:.2f} s ({} to {}), {:.0f} MB read", load_count_,
+                   Seconds(last_read_ - load_start_), WallClock(sample.now - load_start_),
+                   WallClock(sample.now - last_read_),
+                   Megabytes(last_read_bytes_ - load_start_bytes_));
+    }
+  }
+  load_session_until_ = sample.now + kLoadSessionTail;
 }
 
 void LoadBoostPolicy::UpdateWindow(const Sample& sample, const Config& config) {
-  const f64 seconds = std::chrono::duration<f64>(sample.now - window_.now).count();
+  const f64 seconds = Seconds(sample.now - window_.now);
   const u64 read = sample.read_bytes - window_.read_bytes;
-  const f64 slept = std::chrono::duration<f64>(sample.slept - window_.slept).count() / seconds;
+  const f64 slept = Seconds(sample.slept - window_.slept) / seconds;
+  UpdateLoad(sample, read, config);
   window_ = sample;
 
-  recent_[next_recent_] = read;
-  next_recent_ = (next_recent_ + 1) % recent_.size();
-  if (!loading_ && std::accumulate(recent_.begin(), recent_.end(), u64{0}) >= kLoadStartBytes) {
-    loading_ = true;
-    load_start_ = sample.now - recent_.size() * kWindow;
-    last_read_ = sample.now;
-  }
-  if (loading_) {
-    if (read >= kReadingBytes) {
-      last_read_ = sample.now;
-    }
-    loading_ = sample.now - last_read_ < kLoadQuiet;
-    load_session_until_ = sample.now + kLoadSessionTail;
-  }
-
   // Idle detector (idle_boost).
-  const f64 read_mb_s = static_cast<f64>(read) / static_cast<f64>(kMiB) / seconds;
+  const f64 read_mb_s = Megabytes(read) / seconds;
   const bool in_window =
       load_start_ != TimePoint{} && sample.now - load_start_ < config.idle_boost_window;
   const bool reads_low = static_cast<f64>(read) / seconds < kIdleBytesPerSecond;
@@ -100,8 +161,8 @@ void LoadBoostPolicy::UpdateWindow(const Sample& sample, const Config& config) {
       // Sleeps are counted when they end, so a window can hold more than 100%.
       REXKRNL_WARN(
           "[idle-boost] ON x{:.1f} at +{:.1f} s (GameThread asleep {:.0f}%, reads {:.1f} MB/s)",
-          config.idle_boost, std::chrono::duration<f64>(sample.now - load_start_).count(),
-          std::min(1.0, slept) * 100.0, read_mb_s);
+          config.idle_boost, Seconds(sample.now - load_start_), std::min(1.0, slept) * 100.0,
+          read_mb_s);
     }
   } else {
     idle_hits_ = 0;
@@ -156,13 +217,15 @@ f64 LoadBoostPolicy::Update(const Sample& sample, const Config& config) {
 
 LoadBoost::LoadBoost(RuntimeSettings& settings)
     : settings_(settings), idle_thread_(settings.idle_boost_thread.Get()) {
-  on_change_ = settings.faster_loading.Bind([this](const bool& on) {
-    {
-      std::lock_guard lock(mutex_);
-      on_.store(on, std::memory_order_relaxed);
-    }
-    wake_.notify_all();
-  });
+  on_change_ = Bind(
+      [this](const bool& faster_loading, const bool& load_timer) {
+        {
+          std::lock_guard lock(mutex_);
+          on_.store(faster_loading || load_timer, std::memory_order_relaxed);
+        }
+        wake_.notify_all();
+      },
+      settings.faster_loading, settings.load_timer);
   thread_ = platform::Spawn("Load Boost", [this](const std::stop_token& stop) { Run(stop); });
 }
 
@@ -173,6 +236,7 @@ void LoadBoost::Run(const std::stop_token& stop) {
     const auto now = SteadyClock::now();
     f64 scalar = 1.0;
     if (IsActive()) {
+      const bool boosts = settings_.faster_loading.Get();
       scalar = policy_.Update(
           {
               .now = now,
@@ -182,10 +246,13 @@ void LoadBoost::Run(const std::stop_token& stop) {
                   SteadyClock::duration(last_swap_.load(std::memory_order_relaxed))),
           },
           {
-              .idle_boost = settings_.idle_boost.Get(),
-              .stall_boost = settings_.stall_boost.Get(),
+              .idle_boost = boosts ? settings_.idle_boost.Get() : 1.0,
+              .stall_boost = boosts ? settings_.stall_boost.Get() : 1.0,
               .idle_boost_window = std::chrono::seconds(settings_.idle_boost_window_s.Get()),
               .stall_boost_max = std::chrono::seconds(settings_.stall_boost_max_s.Get()),
+              .load_timer_start_mb = settings_.load_timer_start_mb.Get(),
+              .load_timer_quiet = std::chrono::seconds(settings_.load_timer_quiet_s.Get()),
+              .log_progress = settings_.load_timer.Get(),
           });
     } else {
       policy_.Stop(now);
