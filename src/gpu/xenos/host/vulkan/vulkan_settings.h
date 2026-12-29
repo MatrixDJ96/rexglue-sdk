@@ -85,6 +85,9 @@ class VulkanSettings : public SettingOwner {
       "When a draw needs new constants and pixel shader textures but the same vertex shader "
       "textures, bind its descriptor sets with one call instead of two (an empty set stands "
       "in for absent vertex shader textures)");
+  REX_SETTING(bool, log_perf_gpu_passes, false,
+              "With gpu.xenos.log_guest_fps, also split the GPU time of plain draws by the render "
+              "targets they draw to");
   REX_SETTING(bool, skip_unchanged_constants, false,
               "Keep the float and bool/loop constant buffers when a bulk write of constant "
               "registers only repeats the values they already hold, instead of uploading the "

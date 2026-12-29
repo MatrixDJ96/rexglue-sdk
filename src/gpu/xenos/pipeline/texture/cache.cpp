@@ -305,21 +305,25 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
       return false;
     }
     CountFrameEvent(g_frame_events.texture_loads);
-    if (g_frame_dump.IsActive() &&
+    if ((g_frame_dump.IsActive() || g_frame_events.is_host_perf_logged) &&
         ((load_base && GetSharedMemory().IsRangeGPUWritten(texture_key.base_page << 12,
                                                            texture.GetGuestBaseSize())) ||
          (load_mips && GetSharedMemory().IsRangeGPUWritten(texture_key.mip_page << 12,
                                                            texture.GetGuestMipsSize())))) {
-      ++g_frame_dump.totals.texture_loads;
-      g_frame_dump.AddEvent(std::format(
-          "  texture load of GPU-written data: base {:08X} mips {:08X}, {}x{}x{} pitch {}, format "
-          "{}, endian {}, {}{}{} mip levels{}{}",
-          u32{texture_key.base_page} << 12, u32{texture_key.mip_page} << 12, texture_key.GetWidth(),
-          texture_key.GetHeight(), texture_key.GetDepthOrArraySize(), texture_key.pitch << 5,
-          static_cast<u32>(texture_key.format), static_cast<u32>(texture_key.endianness),
-          texture_key.tiled ? "tiled, " : "", texture_key.packed_mips ? "packed mips, " : "",
-          texture_key.mip_max_level + 1, texture_key.signed_separate ? ", signed" : "",
-          texture_key.scaled_resolve ? ", scaled" : ""));
+      CountFrameEvent(g_frame_events.texture_loads_gpu_written);
+      if (g_frame_dump.IsActive()) {
+        ++g_frame_dump.totals.texture_loads;
+        g_frame_dump.AddEvent(std::format(
+            "  texture load of GPU-written data: base {:08X} mips {:08X}, {}x{}x{} pitch {}, "
+            "format {}, endian {}, {}{}{} mip levels{}{}",
+            u32{texture_key.base_page} << 12, u32{texture_key.mip_page} << 12,
+            texture_key.GetWidth(), texture_key.GetHeight(), texture_key.GetDepthOrArraySize(),
+            texture_key.pitch << 5, static_cast<u32>(texture_key.format),
+            static_cast<u32>(texture_key.endianness), texture_key.tiled ? "tiled, " : "",
+            texture_key.packed_mips ? "packed mips, " : "", texture_key.mip_max_level + 1,
+            texture_key.signed_separate ? ", signed" : "",
+            texture_key.scaled_resolve ? ", scaled" : ""));
+      }
     }
     REX_PERF_INC("textures_loaded");
     REX_PERF_ADD("texture_load_bytes", i64{load_base ? texture.GetGuestBaseSize() : 0u} +
@@ -334,6 +338,8 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
     texture.SetRedBlueExchanged(false);
     // Levels a resolve may be copied to directly later.
     AddDirectResolveCandidate(texture);
+  } else {
+    CountFrameEvent(g_frame_events.texture_loads_skipped);
   }
 
   // Scaled resolves are watched too, to detect CPU reuse of the memory.
@@ -736,7 +742,7 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
   if (bindings_changed) {
     UpdateHostTextureBindings(bindings_changed);
   }
-  if (g_frame_dump.IsActive()) {
+  if (g_frame_dump.IsActive() || g_frame_events.is_host_perf_logged) {
     NoteMissingTextures(used_texture_mask);
   }
 }
@@ -747,6 +753,10 @@ void TextureCache::NoteMissingTextures(u32 used_texture_mask) const {
     used_texture_mask &= ~(UINT32_C(1) << index);
     const TextureBinding* binding = GetValidTextureBinding(index);
     if (binding && (binding->texture || binding->texture_signed)) {
+      continue;
+    }
+    CountFrameEvent(g_frame_events.missing_textures);
+    if (!g_frame_dump.IsActive()) {
       continue;
     }
     ++g_frame_dump.totals.missing_textures;

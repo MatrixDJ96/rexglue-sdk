@@ -33,6 +33,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/frame_dump.h"
+#include "gpu/xenos/frame_events.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/direct_resolve_glsl.h"
@@ -1480,6 +1481,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
       const draw_state::ResolveCopyShaderTraits& copy_shader_info =
           draw_state::kResolveCopyShaderInfo[static_cast<size_t>(copy_shader)];
       bool direct_resolved = false;
+      CountFrameEvent(g_frame_events.resolves);
       if (GetPath() == Path::kHostRenderTargets) {
         command_processor_.SetGPUTimeCategory(GPUTimeCategory::kResolveDump);
         if (command_processor_.GetXenosSettings().direct_host_resolve.Get()) {
@@ -1496,6 +1498,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
           u32 dump_rows;
           u32 dump_pitch;
           resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+          CountFrameEvent(g_frame_events.resolve_dump_tiles, u64{dump_row_length_used} * dump_rows);
           if (!DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch)) {
             REXGPU_FAIL(false,
                         "VulkanRenderTargetCache: Failed to dump host render targets for resolve");
@@ -1613,6 +1616,12 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   }
   if (direct_resolve && copied) {
     command_processor_.SetGPUTimeCategory(GPUTimeCategory::kResolve);
+    CountFrameEvent(g_frame_events.resolves_direct);
+    if (!write_memory) {
+      // Not counted by the copy to memory.
+      CountFrameEvent(g_frame_events.resolves);
+      CountFrameEvent(g_frame_events.resolves_direct_memory_skipped);
+    }
     if (g_frame_dump.IsActive()) {
       g_frame_dump.AddDirectResolve(
           texture_cache.GetDirectResolveTargetCount(), write_memory,
@@ -1625,6 +1634,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   bool clear_depth = resolve_info.IsClearingDepth();
   bool clear_color = resolve_info.IsClearingColor();
   if (clear_depth || clear_color) {
+    CountFrameEvent(g_frame_events.resolve_clears);
     command_processor_.SetGPUTimeCategory(GPUTimeCategory::kResolveClear);
     switch (GetPath()) {
       case Path::kHostRenderTargets: {

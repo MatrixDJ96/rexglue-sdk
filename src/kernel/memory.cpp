@@ -684,6 +684,9 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
   // A length of 1 never crosses a page boundary.
   auto physical_heap = static_cast<PhysicalHeap*>(heap);
   if (physical_heap->TriggerCallbacksLocked(virtual_address, 1, is_write, false)) {
+#if REX_PLATFORM_GNU_LINUX
+    rex::memory::NoteWatchFault(virtual_address);
+#endif
     return true;
   }
   lock.unlock();

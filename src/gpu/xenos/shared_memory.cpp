@@ -187,6 +187,7 @@ bool SharedMemory::IsRangeGPUWritten(u32 start, u32 length) const {
 void SharedMemory::RemoveUnchangedUploadRanges() {
   const u32 page_size = u32{1} << page_size_log2_;
   std::vector<std::pair<u32, u32>> changed_ranges;
+  u64 skipped_pages = 0;
   for (const auto& [page_first, page_count] : upload_ranges_) {
     // Protect (and mark valid) first, then read the guest data: a write after
     // this point is caught by the protection and invalidates the pages again.
@@ -198,6 +199,7 @@ void SharedMemory::RemoveUnchangedUploadRanges() {
       const u8* data = GetPhysicalForRead(physical_memory_, page << page_size_log2_, page_size);
       const u64 hash = data ? rex::HashXXH3({data, page_size}) : 0;
       if (hash && hash == page_content_hashes_[page]) {
+        ++skipped_pages;
         continue;
       }
       page_content_hashes_[page] = hash;
@@ -210,6 +212,7 @@ void SharedMemory::RemoveUnchangedUploadRanges() {
     }
   }
   upload_ranges_ = std::move(changed_ranges);
+  CountFrameEvent(g_frame_events.upload_bytes_skipped, skipped_pages << page_size_log2_);
 }
 
 void SharedMemory::ClearHashesOfRewrittenUploads() {

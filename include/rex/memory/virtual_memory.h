@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <memory>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include <rex/platform.h>
 #include <rex/types.h>
@@ -95,6 +97,31 @@ REX_API bool DeallocFixed(void* base_address, size_t length, DeallocationType de
  */
 REX_API bool Protect(void* base_address, size_t length, PageAccess access,
                      PageAccess* out_old_access = nullptr);
+
+#if REX_PLATFORM_GNU_LINUX
+/** Running totals of Protect calls, of their bytes, and of faults on watched pages. */
+struct ProtectStats {
+  u64 protect_calls = 0;
+  u64 protect_bytes = 0;
+  u64 watch_faults = 0;
+};
+REX_API ProtectStats GetProtectStats();
+
+/** Counts a fault on a watched page. Safe in a signal handler. */
+REX_API void NoteWatchFault(u32 guest_address);
+
+/** Watch faults by thread ID and by guest page, most first. */
+struct WatchFaultDetail {
+  std::vector<std::pair<int, u64>> threads;
+  std::vector<std::pair<u32, u64>> pages;
+};
+/**
+ * Takes the faults since the last call.
+ *
+ * @param go_on Whether later faults are told apart.
+ */
+REX_API WatchFaultDetail TakeWatchFaultDetail(bool go_on = true);
+#endif
 
 /**
  * Returns the access rights of the region that holds an address.

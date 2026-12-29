@@ -569,6 +569,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   void ShutdownOcclusionQueryResources();
   /** Times the open submission for gpu.xenos.log_guest_fps, creating the query pool once. */
   void BeginGPUTimeBreakdown();
+  /** The render targets of a draw for gpu.vulkan.log_perf_gpu_passes. */
+  GPUTimeBreakdown::Pass GetGPUTimePass(u32 normalized_color_mask,
+                                        xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const;
   /** Adds the timestamps of the completed submissions to the breakdown. */
   void CollectGPUTimeBreakdown();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -586,8 +589,12 @@ class VulkanCommandProcessor : public CommandProcessor {
    * @return True when the caller must begin the query once in the render pass of the draw.
    */
   bool PrepareOcclusionQuery();
-  /** Ends the host query, if one is active. Runs before the end of its render pass. */
-  void EndHostOcclusionQuery();
+  /**
+   * Ends the host query, if one is active. Runs before the end of its render pass.
+   *
+   * @param is_guest_query_over False when the render pass ends in the middle of the guest query.
+   */
+  void EndHostOcclusionQuery(bool is_guest_query_over = false);
   /** Writes the results of the queries whose submissions have completed. */
   void DeliverCompletedOcclusionQueries();
   void WriteGuestOcclusionResult(u32 sample_count_address, u64 samples);

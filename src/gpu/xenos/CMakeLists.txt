@@ -12,6 +12,7 @@ set(REXGPU_XENOS_BASE_SOURCES
     fable2/fable2_terrain_tess.cpp
     frame_dump.cpp
     frame_limiter.cpp
+    host_perf_log.cpp
     index_conversion.cpp
     primitive_processor.cpp
     pipeline/render_target/cache.cpp

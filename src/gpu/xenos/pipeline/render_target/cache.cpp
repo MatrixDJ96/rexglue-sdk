@@ -24,6 +24,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/frame_dump.h"
+#include "gpu/xenos/frame_events.h"
 #include "gpu/xenos/hdr_output.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -582,6 +583,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
           draw_extent_estimator_.IsColorOverwritten(vertex_shader, *pixel_shader_,
                                                     normalized_depth_control, normalized_color_mask,
                                                     i, height)) {
+        CountFrameEvent(g_frame_events.rt_transfers_skipped, last_update_transfers_[1 + i].size());
         last_update_transfers_[1 + i].clear();
       }
     }
@@ -639,6 +641,15 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   }
 
   SkipLayoutMismatchTransfers();
+  for (u32 i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
+    for (const Transfer& transfer : last_update_transfers_[i]) {
+      CountFrameEvent(g_frame_events.rt_transfers);
+      CountFrameEvent(g_frame_events.rt_transfer_tiles, transfer.end_tiles - transfer.start_tiles);
+      if (!i) {
+        CountFrameEvent(g_frame_events.rt_transfers_to_depth);
+      }
+    }
+  }
   return true;
 }
 
@@ -682,6 +693,9 @@ void RenderTargetCache::SkipLayoutMismatchTransfers() {
             : layout_mismatch                              ? ", layouts differ"
             : source_key.base_tiles != dest_key.base_tiles ? ", base differs"
                                                            : ", same layout"));
+      }
+      if (skip) {
+        CountFrameEvent(g_frame_events.rt_transfers_skipped);
       }
       return skip;
     });

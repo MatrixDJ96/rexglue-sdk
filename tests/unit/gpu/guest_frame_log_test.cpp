@@ -9,7 +9,9 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <chrono>
+#include <string>
 #include <vector>
 
 #include "gpu/xenos/guest_frame_log.h"
@@ -82,4 +84,37 @@ REX_TEST_CASE("GPUTimeBreakdown report", "[gpu][vulkan][guest_frame_log]") {
         "0.0, render target copies 0.0, resolve dumps 0.0, resolve copies 0.0, resolve clears 0.0, "
         "texture loads 0.0, uploads 1.0)");
   CHECK(breakdown.TakeReport(1).starts_with("; GPU work 0.0 ms per frame ("));
+}
+
+REX_TEST_CASE("GPUTimeBreakdown passes", "[gpu][vulkan][guest_frame_log]") {
+  GPUTimeBreakdown breakdown;
+  const GPUTimeBreakdown::Pass shadow{
+      .surface_pitch = 1024, .samples_log2 = 0, .color_format = -1, .depth_format = 1};
+  const GPUTimeBreakdown::Pass scene{
+      .surface_pitch = 1280, .samples_log2 = 1, .color_format = 3, .depth_format = 0};
+  GPUTimestampSlot slot;
+  slot.count = 3;
+  slot.categories[0] = static_cast<u8>(breakdown.AddPassDraw(shadow));
+  slot.categories[1] = static_cast<u8>(breakdown.AddPassDraw(scene));
+  CHECK(slot.categories[0] == static_cast<u8>(GPUTimeCategory::kFirstPass));
+  CHECK(static_cast<u8>(breakdown.AddPassDraw(shadow)) == slot.categories[0]);
+  const std::vector<u64> ticks = {0, 1000000, 3000000};
+  breakdown.Add(slot, ticks.data(), 64, 1.0);
+  const std::string report = breakdown.TakeReport(1);
+  CHECK(report.starts_with("; GPU work 3.0 ms per frame (other 0.0, draws 3.0,"));
+  CHECK(report.ends_with(
+      ")\n         GPU draws by render targets (ms, draws per frame): [pitch 1280 2x c3 d0] 2.00 1 "
+      "| [pitch 1024 1x d1] 1.00 2"));
+
+  // More layouts than entries share the last one, and the report has the 12 most expensive.
+  for (u32 pitch = 0; pitch < 100; ++pitch) {
+    const u32 category = static_cast<u32>(breakdown.AddPassDraw({.surface_pitch = pitch}));
+    CHECK(category == static_cast<u32>(GPUTimeCategory::kFirstPass) + std::min(pitch, 39u));
+  }
+  slot.count = 2;
+  slot.categories[0] = static_cast<u8>(static_cast<u32>(GPUTimeCategory::kFirstPass) + 39);
+  breakdown.Add(slot, ticks.data(), 64, 1.0);
+  const std::string full = breakdown.TakeReport(1);
+  CHECK(full.find("draws per frame): [all others] 1.00 61 | [pitch ") != std::string::npos);
+  CHECK(std::ranges::count(full, '|') == 11);
 }

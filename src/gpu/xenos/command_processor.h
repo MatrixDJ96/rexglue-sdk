@@ -42,6 +42,7 @@
 #include "gpu/xenos/frame_limiter.h"
 #include "gpu/xenos/guest_frame_log.h"
 #include "gpu/xenos/host/presenter.h"
+#include "gpu/xenos/host_perf_log.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -458,6 +459,11 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   u32 counter_ = 0;
   FrameLimiter frame_limiter_;
   GuestFrameLog guest_frame_log_;
+  WorkStats work_stats_;
+#if REX_PLATFORM_GNU_LINUX
+  /** Made when gpu.xenos.log_guest_fps is first turned on. */
+  std::unique_ptr<HostPerfLog> host_perf_log_;
+#endif
   /**
    * g_frame_events totals (texture loads, bytes uploaded, shader translations, pipelines created)
    * at the previous swap, for the frame recorder's rows.

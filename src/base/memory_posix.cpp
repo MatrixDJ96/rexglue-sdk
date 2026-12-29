@@ -11,7 +11,9 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
@@ -22,12 +24,14 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <fcntl.h>
 #include <signal.h>
 
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <rex/logging/log_category.h>
@@ -247,7 +251,95 @@ bool DeallocFixed(void* base_address, size_t length, DeallocationType deallocati
   }
 }
 
+#if REX_PLATFORM_GNU_LINUX
+namespace {
+
+std::atomic<u64> g_protect_calls{0};
+std::atomic<u64> g_protect_bytes{0};
+std::atomic<u64> g_watch_faults{0};
+std::atomic<bool> g_watch_fault_detail{false};
+
+// Filled in the signal handler, so fixed tables without locks. A full one drops further entries.
+struct WatchFaultThread {
+  std::atomic<int> id{0};
+  std::atomic<u64> count{0};
+};
+struct WatchFaultPage {
+  std::atomic<u32> page{0}; /**< Page number plus 1, 0 when free. */
+  std::atomic<u64> count{0};
+};
+std::array<WatchFaultThread, 32> g_watch_fault_threads;
+std::array<WatchFaultPage, 512> g_watch_fault_pages;
+
+/** Counts in the slot of a key, taking a free slot for a new one. Returns false for another key. */
+template <typename T>
+bool CountInSlot(std::atomic<T>& slot_key, std::atomic<u64>& count, T key) {
+  T current = 0;
+  if (!slot_key.compare_exchange_strong(current, key, std::memory_order_relaxed) &&
+      current != key) {
+    return false;
+  }
+  count.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
+}  // namespace
+
+ProtectStats GetProtectStats() {
+  return {g_protect_calls.load(std::memory_order_relaxed),
+          g_protect_bytes.load(std::memory_order_relaxed),
+          g_watch_faults.load(std::memory_order_relaxed)};
+}
+
+void NoteWatchFault(u32 guest_address) {
+  g_watch_faults.fetch_add(1, std::memory_order_relaxed);
+  if (!g_watch_fault_detail.load(std::memory_order_relaxed)) {
+    return;
+  }
+  const int thread_id = static_cast<int>(syscall(SYS_gettid));
+  for (WatchFaultThread& slot : g_watch_fault_threads) {
+    if (CountInSlot(slot.id, slot.count, thread_id)) {
+      break;
+    }
+  }
+  const u32 page = (guest_address >> 12) + 1;
+  u32 index = (page * 2654435761u) >> 23;  // 9 bits.
+  for (u32 probe = 0; probe < 16; ++probe, index = (index + 1) % g_watch_fault_pages.size()) {
+    if (CountInSlot(g_watch_fault_pages[index].page, g_watch_fault_pages[index].count, page)) {
+      break;
+    }
+  }
+}
+
+WatchFaultDetail TakeWatchFaultDetail(bool go_on) {
+  g_watch_fault_detail.store(go_on, std::memory_order_relaxed);
+  WatchFaultDetail detail;
+  for (WatchFaultThread& slot : g_watch_fault_threads) {
+    const u64 count = slot.count.exchange(0, std::memory_order_relaxed);
+    const int id = slot.id.exchange(0, std::memory_order_relaxed);
+    if (id && count) {
+      detail.threads.emplace_back(id, count);
+    }
+  }
+  for (WatchFaultPage& slot : g_watch_fault_pages) {
+    const u64 count = slot.count.exchange(0, std::memory_order_relaxed);
+    const u32 page = slot.page.exchange(0, std::memory_order_relaxed);
+    if (page && count) {
+      detail.pages.emplace_back((page - 1) << 12, count);
+    }
+  }
+  const auto by_count = [](const auto& a, const auto& b) { return a.second > b.second; };
+  std::ranges::sort(detail.threads, by_count);
+  std::ranges::sort(detail.pages, by_count);
+  return detail;
+}
+#endif  // REX_PLATFORM_GNU_LINUX
+
 bool Protect(void* base_address, size_t length, PageAccess access, PageAccess* out_old_access) {
+#if REX_PLATFORM_GNU_LINUX
+  g_protect_calls.fetch_add(1, std::memory_order_relaxed);
+  g_protect_bytes.fetch_add(length, std::memory_order_relaxed);
+#endif
   if (out_old_access) {
     *out_old_access = PageAccess::kNoAccess;
   }

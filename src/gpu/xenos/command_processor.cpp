@@ -802,6 +802,7 @@ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
 }
 
 bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
+  ++work_stats_.packets;
   const u32 packet = reader->ReadAndSwap<u32>();
   const u32 packet_type = packet >> 30;
   if (packet == 0) {
@@ -1069,6 +1070,11 @@ void CommandProcessor::DumpDraw(const Shader& vertex_shader, const Shader* pixel
 
 void CommandProcessor::LogGuestFrame() {
   if (!GetXenosSettings().log_guest_fps.Get()) {
+#if REX_PLATFORM_GNU_LINUX
+    if (guest_frame_log_.IsActive()) {
+      host_perf_log_->Stop();
+    }
+#endif
     guest_frame_log_.Stop();
     return;
   }
@@ -1080,12 +1086,35 @@ void CommandProcessor::LogGuestFrame() {
     guest_frame_log_.Start(now, events, presents);
     // Drop what was measured before the log was last turned off.
     TakeGPUTimeReport(1);
+#if REX_PLATFORM_GNU_LINUX
+    if (!host_perf_log_) {
+      host_perf_log_ = std::make_unique<HostPerfLog>();
+    }
+    host_perf_log_->Start(work_stats_);
+#endif
     return;
   }
-  if (guest_frame_log_.AddFrame(now, events)) {
-    const std::string gpu_time = TakeGPUTimeReport(guest_frame_log_.GetFrames());
-    REXGPU_INFO("[guest-fps] {}", guest_frame_log_.TakeLine(presents, gpu_time));
+  const bool is_window_over = guest_frame_log_.AddFrame(now, events);
+#if REX_PLATFORM_GNU_LINUX
+  host_perf_log_->SampleFrame();
+#endif
+  if (!is_window_over) {
+    return;
   }
+#if REX_PLATFORM_GNU_LINUX
+  const std::string host =
+      host_perf_log_->Report(guest_frame_log_.GetSeconds(), guest_frame_log_.GetFrames(),
+                             work_stats_, GetXenosSettings().log_perf_profile.Get());
+#endif
+  const std::string gpu_time = TakeGPUTimeReport(guest_frame_log_.GetFrames());
+  const std::string line = guest_frame_log_.TakeLine(presents, gpu_time);
+  REXGPU_INFO("[guest-fps] {}", line);
+#if REX_PLATFORM_GNU_LINUX
+  REXGPU_INFO("[host-perf] {}", host);
+  if (GetXenosSettings().log_perf_file.Get()) {
+    host_perf_log_->WriteFile(line, host);
+  }
+#endif
 }
 
 bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,

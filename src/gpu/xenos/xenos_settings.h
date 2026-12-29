@@ -172,6 +172,14 @@ class XenosSettings : public SettingOwner {
               "Log a guest frame rate summary every 5 seconds: average fps, the slowest frame and "
               "how many frames took longer than 33 ms (stutters). Measured at the guest's frame "
               "swap, so unaffected by host presentation");
+  REX_SETTING(bool, log_perf_file, false,
+              "With log_guest_fps, also write the 5-second summaries, with CPU time per thread and "
+              "CPU/GPU clocks, to perf_log.txt next to the executable (Linux; replaced at every "
+              "launch)");
+  REX_SETTING(bool, log_perf_profile, false,
+              "With log_guest_fps, sample the GPU command, submission and main game threads (1 "
+              "sample per ms of their CPU time) and add their busiest functions to the summary "
+              "every 30 s (Linux)");
   REX_SETTING(bool, log_frame_dump, false,
               "Every 20 s, append what one guest frame does with render targets (bindings, "
               "ownership transfers, resolves, texture loads of GPU-written data, draws in between) "

@@ -505,7 +505,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    */
   void ResetTextureBindings(bool from_destructor = false);
 
-  /** Adds the used fetch constants that got the null texture to the frame dump. */
+  /** Counts the used fetch constants that got the null texture, and adds them to the frame dump. */
   void NoteMissingTextures(u32 used_texture_mask) const;
   const TextureBinding* GetValidTextureBinding(u32 fetch_constant_index) const {
     const TextureBinding& binding = texture_bindings_[fetch_constant_index];
