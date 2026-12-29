@@ -69,6 +69,7 @@ add_executable(
   gpu/guest_frame_log_test.cpp
   gpu/frame_dump_test.cpp
   gpu/descriptor_set_bind_merge_test.cpp
+  gpu/d3d12_descriptor_table_state_test.cpp
   gpu/index_buffer_binding_test.cpp
   gpu/edram_dump_dispatch_test.cpp
   gpu/vulkan_texture_descriptor_reuse_test.cpp

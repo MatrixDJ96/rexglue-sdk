@@ -448,6 +448,8 @@ void D3D12ImmediateDrawer::Draw(const gpu::OverlayDraw& draw) {
     ID3D12DescriptorHeap* descriptor_heaps[] = {texture_descriptor_pool_->GetLastRequestHeap(),
                                                 sampler_heap_.Get()};
     command_list->SetDescriptorHeaps(2, descriptor_heaps);
+    // The sampler table is undefined after a heap change too.
+    current_sampler_index_ = SamplerIndex::kInvalid;
   }
 
   if (bind_texture) {
