@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/logging/log_category.h>
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include "gpu/xenos/physical_memory.h"
@@ -36,6 +37,33 @@ void RunTerrainTessVS(f32 r[16][4], const ConstantFn& C, const SampleFn& sample)
 #include "gpu/xenos/fable2/fable2_terrain_tess_vs.inc"
 }
 
+#if REX_FABLE2_TERRAIN_TESS_SIMD
+/** Four vertices, one per lane. */
+using TerrainFloat = f32 __attribute__((ext_vector_type(4)));
+using TerrainMask = i32 __attribute__((ext_vector_type(4)));
+
+bool AnyLane(TerrainMask mask) {
+  return __builtin_reduce_or(mask) != 0;
+}
+
+/** Of equal values the first, as std::min and std::max, for zeros of different sign. */
+TerrainFloat TerrainMin(TerrainFloat a, TerrainFloat b) {
+  return b < a ? b : a;
+}
+TerrainFloat TerrainMax(TerrainFloat a, TerrainFloat b) {
+  return a < b ? b : a;
+}
+
+/** The statements of RunTerrainTessVS on four vertices, each predicated store a select per lane. */
+template <typename ConstantFn, typename SampleFn>
+void RunTerrainTessVSSimd(TerrainFloat r[16][4], const ConstantFn& C, const SampleFn& sample) {
+  TerrainMask p0 = {};
+  TerrainFloat ps = {};
+// Made by tools/generate_terrain_tess_simd.py in the build.
+#include "fable2_terrain_tess_vs_simd.inc"
+}
+#endif
+
 f32 ReadBigEndianFloat(const u8* bytes) {
   u32 value;
   std::memcpy(&value, bytes, sizeof(value));
@@ -45,11 +73,41 @@ f32 ReadBigEndianFloat(const u8* bytes) {
   return result;
 }
 
+void WriteBigEndianFloat(u8* bytes, f32 factor) {
+  u32 value;
+  std::memcpy(&value, &factor, sizeof(value));
+  value = rex::byte_swap(value);
+  std::memcpy(bytes, &value, sizeof(value));
+}
+
+/** Fills the registers of one vertex, or of four with vectors. read takes a byte offset. */
+template <typename Value, typename ReadFn>
+void LoadTerrainInputs(Value r[16][4], Value index, const ReadFn& read) {
+  const auto fetch = [&](u32 reg, u32 attribute, u32 count, u32 first) {
+    for (u32 i = 0; i < count; ++i) {
+      r[reg][first + i] = read(attribute * 16 + i * 4);
+    }
+  };
+  fetch(13, 0, 4, 0);
+  fetch(12, 1, 4, 0);
+  fetch(11, 2, 4, 0);
+  fetch(10, 3, 4, 0);
+  fetch(5, 4, 3, 0);
+  fetch(3, 5, 3, 0);
+  fetch(4, 6, 3, 0);
+  fetch(7, 7, 3, 0);
+  fetch(9, 8, 3, 0);
+  fetch(8, 9, 3, 0);
+  fetch(0, 10, 3, 1);
+  fetch(6, 11, 3, 0);
+  r[0][0] = index;
+}
+
 }  // namespace
 
 bool ComputeFable2TerrainTess(const xenos::RegisterFile& regs, IPhysicalMemory& memory,
-                              const Shader& vertex_shader, u32& written_start,
-                              u32& written_length) {
+                              const Shader& vertex_shader, [[maybe_unused]] i32 simd_mode,
+                              u32& written_start, u32& written_length) {
   const u32 constant_base = regs.Get<xenos::reg::SQ_VS_CONST>().base;
   if (constant_base + kShaderFloatConstantCount > kFloatConstantCount) {
     return false;
@@ -138,36 +196,77 @@ bool ComputeFable2TerrainTess(const xenos::RegisterFile& regs, IPhysicalMemory& 
 
   static thread_local std::vector<u8> output;
   output.resize(destination_length);
-  for (u32 vertex = 0; vertex < vertex_count; ++vertex) {
-    const u32 index = vertex + index_offset;
+  const auto compute_scalar = [&](u32 index, u8* element) {
     const u8* attributes = vertices + static_cast<size_t>(index) * kVertexBytes;
     f32 r[16][4] = {};
-    const auto fetch = [&](u32 reg, u32 attribute, u32 count, u32 first) {
-      for (u32 i = 0; i < count; ++i) {
-        r[reg][first + i] = ReadBigEndianFloat(attributes + attribute * 16 + i * 4);
-      }
-    };
-    fetch(13, 0, 4, 0);
-    fetch(12, 1, 4, 0);
-    fetch(11, 2, 4, 0);
-    fetch(10, 3, 4, 0);
-    fetch(5, 4, 3, 0);
-    fetch(3, 5, 3, 0);
-    fetch(4, 6, 3, 0);
-    fetch(7, 7, 3, 0);
-    fetch(9, 8, 3, 0);
-    fetch(8, 9, 3, 0);
-    fetch(0, 10, 3, 1);
-    fetch(6, 11, 3, 0);
-    r[0][0] = static_cast<f32>(index);
+    LoadTerrainInputs(r, static_cast<f32>(index),
+                      [&](u32 offset) { return ReadBigEndianFloat(attributes + offset); });
     RunTerrainTessVS(r, lc, sample);
-    u8* element = output.data() + static_cast<size_t>(vertex) * kOutputBytes;
     for (u32 i = 0; i < 4; ++i) {
-      u32 value;
-      std::memcpy(&value, &r[1][i], sizeof(value));
-      value = rex::byte_swap(value);
-      std::memcpy(element + i * 4, &value, sizeof(value));
+      WriteBigEndianFloat(element + i * 4, r[1][i]);
     }
+  };
+  u32 vertex = 0;
+#if REX_FABLE2_TERRAIN_TESS_SIMD
+  if (simd_mode) {
+    const auto vector_constant = [&](u32 index, u32 component) -> TerrainFloat {
+      return lc(index, component);
+    };
+    const auto vector_sample = [&](TerrainMask active, TerrainFloat u, TerrainFloat v,
+                                   u32 component) {
+      TerrainFloat result = {};
+      for (u32 lane = 0; lane < 4; ++lane) {
+        if (active[lane]) {
+          result[lane] = sample(u[lane], v[lane], component);
+        }
+      }
+      return result;
+    };
+    static thread_local u64 checked_vertices = 0;
+    static thread_local u64 mismatched_batches = 0;
+    for (; vertex + 4 <= vertex_count; vertex += 4) {
+      const u32 index = vertex + index_offset;
+      const u8* attributes = vertices + static_cast<size_t>(index) * kVertexBytes;
+      const auto lanes = [](const auto& value) {
+        return TerrainFloat{value(0u), value(1u), value(2u), value(3u)};
+      };
+      TerrainFloat r[16][4] = {};
+      LoadTerrainInputs(r, lanes([&](u32 lane) { return static_cast<f32>(index + lane); }),
+                        [&](u32 offset) {
+                          return lanes([&](u32 lane) {
+                            return ReadBigEndianFloat(attributes + lane * kVertexBytes + offset);
+                          });
+                        });
+      RunTerrainTessVSSimd(r, vector_constant, vector_sample);
+      u8* elements = output.data() + static_cast<size_t>(vertex) * kOutputBytes;
+      for (u32 lane = 0; lane < 4; ++lane) {
+        for (u32 i = 0; i < 4; ++i) {
+          WriteBigEndianFloat(elements + lane * kOutputBytes + i * 4, r[1][i][lane]);
+        }
+      }
+      if (simd_mode == 2) {
+        u8 scalar[4 * kOutputBytes];
+        for (u32 lane = 0; lane < 4; ++lane) {
+          compute_scalar(index + lane, scalar + lane * kOutputBytes);
+        }
+        if (std::memcmp(elements, scalar, sizeof(scalar)) != 0) {
+          std::memcpy(elements, scalar, sizeof(scalar));
+          if (++mismatched_batches == 1) {
+            REXGPU_WARN("Terrain SIMD output mismatch at vertex {}", index);
+          }
+        }
+        checked_vertices += 4;
+        if ((checked_vertices & 0xFFFF) == 0) {
+          REXGPU_WARN("Terrain SIMD checked {} vertices, {} mismatched batches", checked_vertices,
+                      mismatched_batches);
+        }
+      }
+    }
+  }
+#endif
+  for (; vertex < vertex_count; ++vertex) {
+    compute_scalar(vertex + index_offset,
+                   output.data() + static_cast<size_t>(vertex) * kOutputBytes);
   }
   std::memcpy(destination, output.data(), output.size());
   written_start = destination_address;

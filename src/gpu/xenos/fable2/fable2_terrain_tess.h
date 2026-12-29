@@ -26,10 +26,11 @@ inline constexpr u64 kFable2TerrainTessShader = 0x695413A9831D88DA;
  * Writes the draw's memexport stream to guest memory. Returns false, having
  * written nothing, if the draw is not one this understands, so the GPU must run it.
  * On success, written_start and written_length give the physical range written.
+ * simd_mode is gpu.xenos.terrain_tess_simd.
  */
 REX_GPU_XENOS_API bool ComputeFable2TerrainTess(const xenos::RegisterFile& regs,
                                                 IPhysicalMemory& memory,
-                                                const Shader& vertex_shader, u32& written_start,
-                                                u32& written_length);
+                                                const Shader& vertex_shader, i32 simd_mode,
+                                                u32& written_start, u32& written_length);
 
 }  // namespace rex::gpu::fable2

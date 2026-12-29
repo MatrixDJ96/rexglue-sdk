@@ -175,6 +175,39 @@ if (WIN32)
   target_link_libraries(rexgpu-xenos-base PUBLIC dxgi)
 endif ()
 
+# Fable II's terrain tessellation, four vertices at a time. The four-lane form of
+# fable2/fable2_terrain_tess_vs.inc is generated here, so it always matches the scalar one. Without
+# Python only the scalar path is built.
+find_package(Python3 COMPONENTS Interpreter)
+if (Python3_Interpreter_FOUND)
+  set(REXGPU_XENOS_TERRAIN_SCRIPT "${REXGLUE_ROOT}/tools/generate_terrain_tess_simd.py")
+  set(REXGPU_XENOS_TERRAIN_SCALAR_INC
+      "${CMAKE_CURRENT_SOURCE_DIR}/fable2/fable2_terrain_tess_vs.inc"
+  )
+  set(REXGPU_XENOS_TERRAIN_SIMD_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/fable2")
+  set(REXGPU_XENOS_TERRAIN_SIMD_INC
+      "${REXGPU_XENOS_TERRAIN_SIMD_DIR}/fable2_terrain_tess_vs_simd.inc"
+  )
+  add_custom_command(
+    OUTPUT ${REXGPU_XENOS_TERRAIN_SIMD_INC}
+    COMMAND ${Python3_EXECUTABLE} ${REXGPU_XENOS_TERRAIN_SCRIPT} --source
+            ${REXGPU_XENOS_TERRAIN_SCALAR_INC} --output ${REXGPU_XENOS_TERRAIN_SIMD_INC}
+    DEPENDS ${REXGPU_XENOS_TERRAIN_SCRIPT} ${REXGPU_XENOS_TERRAIN_SCALAR_INC}
+    COMMENT "Generating fable2_terrain_tess_vs_simd.inc"
+    VERBATIM
+  )
+  # As a source of the target, it is generated before anything of the target compiles.
+  target_sources(rexgpu-xenos-base PRIVATE ${REXGPU_XENOS_TERRAIN_SIMD_INC})
+  target_include_directories(rexgpu-xenos-base PRIVATE ${REXGPU_XENOS_TERRAIN_SIMD_DIR})
+  # For the whole target, because the precompiled header needs the same definitions.
+  target_compile_definitions(rexgpu-xenos-base PRIVATE REX_FABLE2_TERRAIN_TESS_SIMD=1)
+  set_source_files_properties(
+    fable2/fable2_terrain_tess.cpp PROPERTIES OBJECT_DEPENDS "${REXGPU_XENOS_TERRAIN_SIMD_INC}"
+  )
+else ()
+  message(STATUS "Python 3 not found: Fable II's terrain tessellation has only its scalar path")
+endif ()
+
 rexgpu_xenos_library(
   rexgpu-xenos-null gpu-xenos-null "ReXGlue null Xenos GPU" null/null_xenos_provider.cpp
   null/null_xenos_graphics_driver.cpp null/null_command_processor.cpp

@@ -12,6 +12,7 @@
 
 #include <string>
 
+#include <rex/platform.h>
 #include <rex/setting.h>
 #include <rex/types.h>
 
@@ -179,6 +180,17 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, terrain_tess_cpu, false,
               "Compute Fable II's terrain tessellation factors on the CPU so the memexport draw "
               "does not wait for the GPU every frame");
+#if REX_ARCH_AMD64
+  static constexpr i32 kTerrainTessSimdDefault = 1;
+#else
+  // Slower than the scalar path on arm64 with -ffp-model=strict.
+  static constexpr i32 kTerrainTessSimdDefault = 0;
+#endif
+  REX_SETTING(i32, terrain_tess_simd, kTerrainTessSimdDefault,
+              "How terrain_tess_cpu computes: 0 = one vertex at a time, 1 = four at a time with "
+              "SIMD, 2 = four at a time and checked against one at a time, which repairs every "
+              "difference and logs the first one",
+              Range{0, 2});
   REX_SETTING(bool, skinning_cpu, false,
               "Compute Fable II's memexport skinning on the CPU so the draw does not wait for "
               "the GPU every frame");

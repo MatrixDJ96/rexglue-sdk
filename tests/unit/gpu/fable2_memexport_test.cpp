@@ -34,6 +34,7 @@ namespace {
 
 using rex::be_u32;
 using rex::f32;
+using rex::i32;
 using rex::u32;
 using rex::u8;
 namespace fable2 = rex::gpu::fable2;
@@ -221,7 +222,7 @@ TEST_CASE("fable2 terrain tessellation writes the elements of the draw", "[gpu]"
   u32 written_start = 0, written_length = 0;
 
   SECTION("in range") {
-    REQUIRE(fable2::ComputeFable2TerrainTess(*draw.registers, draw.memory, draw.shader,
+    REQUIRE(fable2::ComputeFable2TerrainTess(*draw.registers, draw.memory, draw.shader, 0,
                                              written_start, written_length));
     CHECK(written_start == kOutputBase + 16);
     CHECK(written_length == 16);
@@ -232,8 +233,60 @@ TEST_CASE("fable2 terrain tessellation writes the elements of the draw", "[gpu]"
   }
   SECTION("vertices past the stream are left to the GPU") {
     draw.SetDraw(2, 1);
-    CHECK_FALSE(fable2::ComputeFable2TerrainTess(*draw.registers, draw.memory, draw.shader,
+    CHECK_FALSE(fable2::ComputeFable2TerrainTess(*draw.registers, draw.memory, draw.shader, 0,
                                                  written_start, written_length));
     CHECK(MemexportDraw::Guest(kOutputBase)[4] == kUntouched);
   }
+}
+
+TEST_CASE("fable2 terrain tessellation gives the same bits four vertices at a time", "[gpu]") {
+  // Values for which many of the shader's predicates differ between the four lanes.
+  const auto value = [](u32 n) { return static_cast<f32>(n * 37 % 97) / 32.0f - 1.0f; };
+  constexpr u32 kVertices = 7;  // One batch of four, and three left to the scalar path.
+  MemexportDraw draw(FetchUcode({48}));
+  for (u32 i = 0; i < 48 * (kVertices + 1); ++i) {
+    MemexportDraw::Guest(kVertexBase)[i] = std::bit_cast<u32>(value(i));
+  }
+  for (u32 i = 0; i < 32 * 32; ++i) {
+    rex::test::GetTestMemory().TranslatePhysical<u8*>(kTextureBase)[i] =
+        static_cast<u8>(i * 37 % 97);
+  }
+  std::array<f32, 256 * 4> constants;
+  for (u32 i = 0; i < constants.size(); ++i) {
+    constants[i] = value(i);
+  }
+  constants[255 * 4] = 0.0f;
+  constants[255 * 4 + 1] = 1.0f;
+  constants[255 * 4 + 2] = 0.5f;
+  constants[255 * 4 + 3] = 2.0f;
+  draw.SetRegisters(std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X), constants);
+  draw.SetVertexFetch(95, kVertexBase, 48 * (kVertices + 1));
+  draw.SetStream(8, xenos::ColorFormat::k_32_32_32_32_FLOAT, xenos::SurfaceNumberFormat::kFloat,
+                 xenos::Endian128::k8in32, kVertices + 1);
+  xenos::TextureFetch texture{};
+  texture.format = xenos::TextureFormat::k_8;
+  texture.pitch = 1;
+  texture.base_address = kTextureBase >> 12;
+  texture.size_2d.width = 31;
+  texture.size_2d.height = 31;
+  draw.SetRegisters(std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) + 16 * 6,
+                    texture);
+  draw.SetDraw(kVertices, 1);
+
+  const auto compute = [&draw](i32 simd_mode) {
+    u32 written_start = 0, written_length = 0;
+    REQUIRE(fable2::ComputeFable2TerrainTess(*draw.registers, draw.memory, draw.shader, simd_mode,
+                                             written_start, written_length));
+    CHECK(written_start == kOutputBase + 16);
+    CHECK(written_length == kVertices * 16);
+    std::array<u32, kVertices * 4> output;
+    for (u32 i = 0; i < output.size(); ++i) {
+      output[i] = MemexportDraw::Guest(kOutputBase)[4 + i];
+    }
+    return output;
+  };
+  const auto scalar = compute(0);
+  CHECK(std::bit_cast<f32>(scalar[0]) == 3.1875f);
+  CHECK(std::bit_cast<f32>(scalar[4]) == 0.0f);
+  CHECK(compute(1) == scalar);
 }

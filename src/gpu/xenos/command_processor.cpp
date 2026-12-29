@@ -317,6 +317,7 @@ std::optional<PhysicalRange> CommandProcessor::ComputeMemexportOnCPU(
   if (vs_hash == fable2::kFable2TerrainTessShader) {
     computed = GetXenosSettings().terrain_tess_cpu.Get() &&
                fable2::ComputeFable2TerrainTess(*register_file_, physical_memory_, vertex_shader,
+                                                GetXenosSettings().terrain_tess_simd.Get(),
                                                 written_start, written_length);
   } else if (vs_hash == fable2::kFable2SkinningShader) {
     computed = GetXenosSettings().skinning_cpu.Get() &&
