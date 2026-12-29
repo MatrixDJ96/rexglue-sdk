@@ -189,6 +189,8 @@ struct UISystem::State {
   void OnInputEvent(InputEvent& event);
   void RefreshCapture();
   bool IsCaptureActive() const;
+  /** Whether an open menu takes the pointer that the title holds. */
+  bool IsMenuHoldingPointer() const;
   bool IsOverlayCapturingInput(bool keyboard) const;
   bool IsHeldByOverlay(const InputEvent& event) const;
   void ApplyPointerMode(PointerMode mode);

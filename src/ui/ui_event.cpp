@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <limits>
 
 #include <rex/logging/log_category.h>
 #include <rex/apu/audio_system.h>
@@ -12,6 +13,13 @@
 #include "ui/ui_state.h"
 
 namespace rex::ui {
+
+namespace {
+
+/** The position ImGui takes for no mouse. */
+constexpr f32 kAway = -std::numeric_limits<f32>::max();
+
+}  // namespace
 
 void UISystem::State::Dispatcher::OnUIEvent(const ui::UIEvent& event) {
   state.OnEvent(const_cast<ui::UIEvent&>(event));
@@ -31,6 +39,11 @@ bool UISystem::State::IsCaptureActive() const {
   return !imgui->GetInputCapture().WantsMouse();
 }
 
+bool UISystem::State::IsMenuHoldingPointer() const {
+  return overlays && overlays->IsMenuVisible() &&
+         input->GetPointerModeToApply() == PointerMode::kLocked;
+}
+
 bool UISystem::State::IsOverlayCapturingInput(bool keyboard) const {
   if (!imgui || dialog_count.load(std::memory_order_relaxed) == 0) {
     return false;
@@ -45,6 +58,10 @@ void UISystem::State::ApplyPointerMode(PointerMode mode) {
   }
   driver->SetPointerMode(mode);
   applied_pointer_mode = mode;
+  if (imgui && mode == PointerMode::kLocked) {
+    InputEvent away{.type = InputEvent::Type::kMotion, .x = kAway, .y = kAway};
+    imgui->HandleEvent(away);
+  }
   driver->SetCursorShape(mode == PointerMode::kFree && !cursor_hidden_by_timeout,
                          rex::ui::CursorShape::kArrow);
   REXUI_DEBUG("pointer mode {}", mode == PointerMode::kFree     ? "free"
@@ -57,7 +74,7 @@ void UISystem::State::RefreshCapture() {
     return;
   }
   input->SetInputCaptured(IsCaptureActive());
-  ApplyPointerMode(input->GetPointerModeToApply());
+  ApplyPointerMode(IsMenuHoldingPointer() ? PointerMode::kFree : input->GetPointerModeToApply());
 }
 
 void UISystem::State::UpdateCursorTimeout() {
@@ -110,7 +127,15 @@ void UISystem::State::OnInputEvent(InputEvent& event) {
       }
     }
   }
-  if (imgui) {
+  if (imgui && applied_pointer_mode == PointerMode::kLocked &&
+      (event.type == Type::kMotion || event.type == Type::kButtonDown ||
+       event.type == Type::kButtonUp || event.type == Type::kWheel)) {
+    // The driver still reports a position, which wanders with the motion. ImGui gets its position
+    // for no mouse, or an overlay under it would take the mouse from the title.
+    InputEvent away = event;
+    away.x = away.y = kAway;
+    imgui->HandleEvent(away);
+  } else if (imgui) {
     imgui->HandleEvent(event);
   }
   if (event.type == Type::kKeyDown && !event.handled) {
@@ -149,7 +174,7 @@ void UISystem::State::OnInputEvent(InputEvent& event) {
       break;
     case Type::kMotion:
       RefreshCapture();
-      if (!IsOverlayCapturingInput(false)) {
+      if (!IsOverlayCapturingInput(false) && !IsMenuHoldingPointer()) {
         input->OnInputEvent(event);
       }
       break;

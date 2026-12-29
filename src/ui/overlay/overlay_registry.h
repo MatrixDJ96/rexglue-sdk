@@ -35,6 +35,8 @@ class OverlayRegistry : public NonCopyable {
 
   bool IsAnyVisible() const;
   bool IsExclusiveVisible() const;
+  /** Whether an overlay that needs the mouse is open: the settings or the achievements. */
+  bool IsMenuVisible() const;
   [[nodiscard]] Result<void> Add(std::span<const OverlayConfig> table);
   void Show(std::string_view name, bool visible);
   void Toggle(std::string_view name);

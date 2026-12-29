@@ -131,6 +131,13 @@ bool OverlayRegistry::IsExclusiveVisible() const {
   });
 }
 
+bool OverlayRegistry::IsMenuVisible() const {
+  return std::ranges::any_of(entries_, [this](const Entry& entry) {
+    return (entry.name == "settings" || entry.name == "achievements") &&
+           drawer_.Contains(*entry.overlay);
+  });
+}
+
 bool OverlayRegistry::IsAnyVisible() const {
   return std::ranges::any_of(
       entries_, [this](const Entry& entry) { return drawer_.Contains(*entry.overlay); });

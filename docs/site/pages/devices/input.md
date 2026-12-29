@@ -90,7 +90,7 @@ Each `hid.keybind_*` setting is a binding, a comma separated list of key chords,
 
 The mode you set is a request. The SDK overrides it in these cases and applies your mode again when the case ends:
 
-- The window has no focus, a UI overlay or dialog requests the mouse, or the UI holds an input block (see [Blocking Game Input While UI Is Open](#blocking-game-input-while-ui-is-open)). The pointer is then free.
+- The window has no focus, a UI overlay or dialog requests the mouse, the settings or the achievements overlay is open while the pointer is locked, or the UI holds an input block (see [Blocking Game Input While UI Is Open](#blocking-game-input-while-ui-is-open)). The pointer is then free.
 - `hid.mnk_mode` and `hid.mnk_mouse` are both on and the window has focus. The pointer is then locked.
 
 ## Window Events

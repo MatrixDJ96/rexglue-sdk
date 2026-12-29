@@ -70,6 +70,17 @@ class TextBoxDialog final : public rex::ui::DialogBase {
   char text_[32] = {};
 };
 
+class CornerDialog final : public rex::ui::DialogBase {
+ public:
+  bool Draw(ImGuiIO&) override {
+    ImGui::SetNextWindowPos({0.0f, 0.0f});
+    ImGui::SetNextWindowSize({400.0f, 400.0f});
+    ImGui::Begin("corner");
+    ImGui::End();
+    return true;
+  }
+};
+
 class ExclusiveDialog final : public rex::ui::DialogBase {
  public:
   bool wants = true;
@@ -522,6 +533,65 @@ REX_TEST_CASE("a locked pointer mode reports motion", "[ui]") {
   app.GetInput().SetPointerMode(rex::PointerMode::kFree);
   app.Pump();
   CHECK(g_ui.pointer_mode == rex::PointerMode::kFree);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a locked pointer stays off a visible overlay", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  CountingListener listener;
+  auto listener_guard = ui.AddEventListener(listener);
+  CornerDialog dialog;
+  auto dialog_guard = ui.AddDialog(dialog);
+  NullRenderer renderer;
+  app.GetInput().SetPointerMode(rex::PointerMode::kLocked);
+  Frames(app, ui, renderer, 3);
+  REQUIRE(g_ui.pointer_mode == rex::PointerMode::kLocked);
+  DeliverMotion(100, 100, 5.0f, -3.0f);
+  DeliverButton(rex::InputEvent::Type::kButtonDown);
+  DeliverButton(rex::InputEvent::Type::kButtonUp);
+  Frames(app, ui, renderer, 3);
+  (void)app.GetInput().TakeMotion();
+  DeliverMotion(110, 100, 10.0f, 0.0f);
+  rex::test_ui::DeliverWheelTurn(1.0f);
+  Frames(app, ui, renderer, 3);
+  CHECK(app.GetInput().TakeMotion().dx == 10.0f);
+  CHECK(listener.wheel_turns.size() == 1);
+  app.GetInput().SetPointerMode(rex::PointerMode::kFree);
+  app.Pump();
+  DeliverMotion(100, 100, 0.0f, 0.0f);
+  Frames(app, ui, renderer, 3);
+  rex::test_ui::DeliverWheelTurn(1.0f);
+  app.Pump();
+  CHECK(listener.wheel_turns.size() == 1);
+  dialog_guard.Reset();
+  listener_guard.Reset();
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a menu overlay frees a locked pointer and the debug overlay does not", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  app.GetInput().SetPointerMode(rex::PointerMode::kLocked);
+  app.Pump();
+  ui.ShowOverlay("debug", true);
+  app.Pump();
+  CHECK(g_ui.pointer_mode == rex::PointerMode::kLocked);
+  for (const char* menu : {"settings", "achievements"}) {
+    CAPTURE(menu);
+    ui.ShowOverlay(menu, true);
+    app.Pump();
+    CHECK(g_ui.pointer_mode == rex::PointerMode::kFree);
+    (void)app.GetInput().TakeMotion();
+    DeliverMotion(100, 100, 5.0f, -3.0f);
+    app.Pump();
+    CHECK(app.GetInput().TakeMotion().dx == 0.0f);
+    ui.ShowOverlay(menu, false);
+    app.Pump();
+    CHECK(g_ui.pointer_mode == rex::PointerMode::kLocked);
+  }
   app.Shutdown();
 }
 

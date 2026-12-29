@@ -103,7 +103,7 @@ flowchart TD
 ```
 
 1. An open overlay or dialog holds the keyboard or the mouse while ImGui requests that device, such as while a text field has focus. A press, character, motion or wheel turn on a held device skips the listeners.
-2. ImGui receives every event, so the overlays can react to it.
+2. ImGui receives every event, so the overlays can react to it. While the pointer is locked, mouse events reach it without a position, so no overlay takes the mouse from the game.
 3. A key press that no listener handled and that matches an overlay hotkey toggles that overlay and goes no further.
 4. The input system receives the event unless an overlay or dialog holds the device, or a listener handled a key press or a character. Key and button releases always reach it, so no key stays pressed.
 
