@@ -363,6 +363,10 @@ These options apply when you build the SDK itself.
 | `REX_PHYSICAL_OFFSET_IN_CODE` | `ON` on Linux aarch64 when the page size of the build host is above 4 KiB, else `OFF` | Linux aarch64 only. Selects how guest addresses at or above `0xE0000000` are translated. See [Address Translation](../runtime/memory.md#address-translation). |
 | `REXGLUE_ENABLE_PERF_COUNTERS` | `ON` | Builds the perf counter registry and its UI overlay in every configuration except Release. |
 | `REXGLUE_GCC_INSTALL_DIR` | empty | Linux only. Adds `--gcc-install-dir=<dir>` to `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS` before `project()`. Clang then compiles and links against that GCC install and its libstdc++, such as `/usr/lib/gcc/x86_64-linux-gnu/13`. The release CI sets it to GCC 13. Subprojects and the link line get the flag too. |
+| `REXGLUE_PGO` | `OFF` | Profile-guided optimization, not on Windows. `GENERATE` builds instrumented libraries. On Linux each one saves its profile every 30 seconds of play and at exit, in a `rex-pgo-*.profraw` file next to the program. The program saves its own part in the current folder at exit, as `default_*.profraw`. Merge the files with `llvm-profdata merge`, and build again with `USE`. The recompiled code of a project is not instrumented. |
+| `REXGLUE_PGO_PROFILE` | empty | The merged `.profdata` file for `REXGLUE_PGO=USE`. |
+| `REXGLUE_LTO` | `OFF` | Builds the GPU driver libraries with ThinLTO, not on Windows. Links with lld. `REXGLUE_LTO_LINK_FLAGS` adds flags to that link. |
+| `REXGLUE_GPU_LINE_TABLES` | `OFF` | Adds line tables to the GPU driver libraries, so that a sampling profiler finds the source lines. No effect on Windows. |
 | `REXGLUE_VERIFY_HEADERS` | `OFF` | Creates the targets that compile each public header alone. clang-tidy checks the public headers only through these targets. |
 
 ## Install File Times

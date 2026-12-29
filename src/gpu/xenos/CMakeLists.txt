@@ -260,3 +260,28 @@ if (REXGLUE_GPU_D3D12)
     )
   endif ()
 endif ()
+
+# ThinLTO and line tables for the libraries where the hot per draw code is
+if (REXGLUE_LTO)
+  if (WIN32)
+    message(FATAL_ERROR "REXGLUE_LTO needs clang on a non-Windows platform")
+  endif ()
+  target_compile_options(rexgpu-xenos-base PRIVATE -flto=thin)
+  # Interface, because whatever links the static library links bitcode.
+  target_link_options(rexgpu-xenos-base INTERFACE -flto=thin -fuse-ld=lld)
+  target_compile_options(rexgpu-xenos-null PRIVATE -flto=thin)
+  target_compile_options(rexgpu-xenos-vulkan PRIVATE -flto=thin)
+  # Extra flags for the LTO link, where the code is generated, such as -Wl,-mllvm,...
+  if (REXGLUE_LTO_LINK_FLAGS)
+    separate_arguments(_rexglue_lto_link_flags UNIX_COMMAND "${REXGLUE_LTO_LINK_FLAGS}")
+    target_link_options(rexgpu-xenos-base INTERFACE ${_rexglue_lto_link_flags})
+  endif ()
+endif ()
+
+# Line tables map the addresses of a sampling profiler to source lines (llvm-symbolizer on the
+# unstripped library). They don't change the generated code.
+if (REXGLUE_GPU_LINE_TABLES AND NOT WIN32)
+  foreach (target rexgpu-xenos-base rexgpu-xenos-null rexgpu-xenos-vulkan)
+    target_compile_options(${target} PRIVATE -gline-tables-only)
+  endforeach ()
+endif ()

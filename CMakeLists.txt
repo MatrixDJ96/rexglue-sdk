@@ -50,6 +50,20 @@ option(REXGLUE_ENABLE_SANITIZERS "Enable UndefinedBehaviorSanitizer" OFF)
 option(REXGLUE_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(REXGLUE_ENABLE_TRACY "Enable Tracy profiler integration" ON)
 option(REXGLUE_ENABLE_PERF_COUNTERS "Enable lightweight perf counter registry and overlay" ON)
+# GENERATE builds instrumented binaries that write .profraw files while the game runs (rex/pgo.h).
+# Merge them with llvm-profdata into a .profdata file, and build again with USE and
+# REXGLUE_PGO_PROFILE set to it. The recompiled code of the game is not instrumented.
+set(REXGLUE_PGO
+    "OFF"
+    CACHE STRING "Profile-guided optimization: OFF, GENERATE or USE"
+)
+set_property(CACHE REXGLUE_PGO PROPERTY STRINGS OFF GENERATE USE)
+set(REXGLUE_PGO_PROFILE
+    ""
+    CACHE FILEPATH "Merged .profdata file for REXGLUE_PGO=USE"
+)
+option(REXGLUE_LTO "ThinLTO for the GPU driver libraries (clang, lld)" OFF)
+option(REXGLUE_GPU_LINE_TABLES "Line tables (-gline-tables-only) for the GPU driver libraries" OFF)
 option(REXGLUE_VERIFY_HEADERS "Create the CMake targets that compile each public header alone" OFF)
 
 if (WIN32)
@@ -310,6 +324,34 @@ add_compile_options(
   -Wall -Wextra -Wshadow -Wshadow-field -Wshadow-field-in-constructor-modified -Werror
 )
 
+# Profile-guided optimization of the SDK targets, vendored libraries left out
+if (NOT REXGLUE_PGO STREQUAL "OFF")
+  if (WIN32)
+    message(FATAL_ERROR "REXGLUE_PGO needs clang on a non-Windows platform")
+  endif ()
+  if (REXGLUE_PGO STREQUAL "GENERATE")
+    # The counters keep clang from unrolling the loops that libstdc++ marks with a pragma.
+    add_compile_options(-fprofile-generate -Wno-pass-failed)
+    add_link_options(-fprofile-generate)
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      add_compile_definitions(REXGLUE_PGO_GENERATE)
+    endif ()
+  elseif (REXGLUE_PGO STREQUAL "USE")
+    if (NOT EXISTS "${REXGLUE_PGO_PROFILE}")
+      message(FATAL_ERROR "REXGLUE_PGO=USE needs an existing REXGLUE_PGO_PROFILE "
+                          "(got '${REXGLUE_PGO_PROFILE}')"
+      )
+    endif ()
+    add_compile_options(
+      "-fprofile-use=${REXGLUE_PGO_PROFILE}" -Wno-profile-instr-unprofiled
+      -Wno-profile-instr-out-of-date -Wno-backend-plugin
+    )
+    add_link_options("-fprofile-use=${REXGLUE_PGO_PROFILE}")
+  else ()
+    message(FATAL_ERROR "REXGLUE_PGO must be OFF, GENERATE or USE (got '${REXGLUE_PGO}')")
+  endif ()
+endif ()
+
 add_subdirectory(src/base)
 add_subdirectory(src/xenos)
 add_subdirectory(src/ppc)
@@ -350,9 +392,25 @@ message(STATUS "  C++ Standard: C++${CMAKE_CXX_STANDARD}")
 message(STATUS "  GPU: D3D12=${REXGLUE_GPU_D3D12} Vulkan=ON")
 message(STATUS "  Tracy: ${REXGLUE_ENABLE_TRACY}")
 message(STATUS "  Perf Counters: ${REXGLUE_ENABLE_PERF_COUNTERS}")
+message(STATUS "  PGO: ${REXGLUE_PGO} ${REXGLUE_PGO_PROFILE}")
+message(STATUS "  ThinLTO: ${REXGLUE_LTO}")
 message(STATUS "===========================================")
 
 include(cmake/rexglue_export_targets.cmake)
+
+if (REXGLUE_PGO STREQUAL "GENERATE")
+  # Projects link this static library, so they need the profile runtime too.
+  target_link_options(rexxenos INTERFACE -fprofile-generate)
+  if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Each shared library has its own copy of the profile runtime, and only its own code reaches it.
+    foreach (target IN LISTS REXGLUE_INSTALL_TARGETS REXGLUE_MODULE_TARGETS)
+      get_target_property(_pgo_type ${target} TYPE)
+      if ("${target}" MATCHES "^rex" AND _pgo_type STREQUAL "SHARED_LIBRARY")
+        target_sources(${target} PRIVATE "${REXGLUE_ROOT}/src/base/pgo_module.cpp")
+      endif ()
+    endforeach ()
+  endif ()
+endif ()
 
 # SDK install/export rules (skipped when consumed as a subdirectory)
 if (PROJECT_IS_TOP_LEVEL)

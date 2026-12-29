@@ -192,6 +192,10 @@ endif ()
 
 target_compile_definitions(rexbase PUBLIC $<$<CONFIG:Debug>:REXGLUE_LOCK_RANK_CHECKS>)
 
+if (REXGLUE_PGO STREQUAL "GENERATE" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(rexbase PRIVATE pgo.cpp)
+endif ()
+
 if (REXGLUE_ENABLE_PERF_COUNTERS)
   target_sources(rexbase PRIVATE perf/counter.cpp)
   target_compile_definitions(

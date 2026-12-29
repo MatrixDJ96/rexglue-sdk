@@ -23,6 +23,7 @@
 
 #include <rex/bit.h>
 #include <rex/perf/frame_recorder.h>
+#include <rex/pgo.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include <rex/chrono.h>
@@ -1107,6 +1108,19 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
     rex_frame_recorder_end_frame_events(&events);
   }
   rex_frame_recorder_set_level(static_cast<u32>(GetXenosSettings().frame_recorder.Get()));
+
+#ifdef REXGLUE_PGO_GENERATE
+  {
+    // The first swap saves too, which gives the profiles their name for a save at exit.
+    static std::chrono::steady_clock::time_point last_profile_write;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_profile_write >= std::chrono::seconds(30)) {
+      last_profile_write = now;
+      const u32 saved = rex::pgo::WriteProfiles();
+      REXGPU_INFO("PGO profile data of {} libraries saved", saved);
+    }
+  }
+#endif
 
   if (graphics_system_) {
     graphics_system_->NotifySwap();
