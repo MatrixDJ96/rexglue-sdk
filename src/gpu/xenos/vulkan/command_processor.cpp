@@ -633,6 +633,12 @@ void VulkanCommandProcessor::InitializeShaderStorage(const std::filesystem::path
 bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
                                                                 u32 packet, u32 count) {
   if (!GetXenosSettings().occlusion_query_enable.Get() || occlusion_query_pool_ == VK_NULL_HANDLE) {
+    if (occlusion_query_state_ != OcclusionQueryState::kNone) {
+      // Turned off inside a query, which would go on at every draw.
+      EndHostOcclusionQuery(true);
+      occlusion_queries_pending_.Abandon();
+      occlusion_query_state_ = OcclusionQueryState::kNone;
+    }
     return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
   }
 
@@ -660,12 +666,13 @@ bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuff
                                           occlusion_query_state_ != OcclusionQueryState::kNone
                                               ? std::optional(occlusion_query_begin_address_)
                                               : std::nullopt);
-  const bool measured = occlusion_query_state_ == OcclusionQueryState::kInRenderPass;
+  const bool measured = occlusion_query_state_ == OcclusionQueryState::kMeasuring;
   const bool nothing_drawn = occlusion_query_state_ == OcclusionQueryState::kWaitingForDraw;
   EndHostOcclusionQuery(true);
   if (!is_end) {
     if (occlusion_query_state_ != OcclusionQueryState::kNone) {
       CountFrameEvent(g_frame_events.occlusion_unpaired);
+      occlusion_queries_pending_.Abandon();
     }
     CountFrameEvent(g_frame_events.occlusion_begun);
     // The end counts are reported relative to zero.
@@ -3189,6 +3196,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
     VkImageView transfer_dest_view, bool transfer_dest_is_depth) {
+  // The samples of a transfer must not count, even in the render pass of the guest draws.
+  EndHostOcclusionQuery();
   SubmitBarriers(false);
   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
   bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
@@ -3207,7 +3216,6 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
 
   if (in_render_pass_) {
-    EndHostOcclusionQuery();
     if (use_dynamic_rendering) {
       deferred_command_buffer_.CmdVkEndRendering();
     } else {
@@ -4196,8 +4204,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
   }
 
-  const bool begin_occlusion_query = PrepareOcclusionQuery();
-
   if (primitive_processing_result.IsTessellated()) {
     SetGPUTimeCategory(GPUTimeCategory::kTessellation);
   } else if (memexport_writes_possible) {
@@ -4214,10 +4220,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       render_target_cache_->GetLastUpdateRenderPass(),
       render_target_cache_->GetLastUpdateFramebuffer());
 
-  if (begin_occlusion_query) {
-    deferred_command_buffer_.CmdVkBeginQuery(occlusion_query_pool_, occlusion_query_index_, 0);
-    occlusion_query_state_ = OcclusionQueryState::kInRenderPass;
-  }
+  BeginHostOcclusionQuery();
 
   if (g_frame_dump.IsActive()) {
     DumpDraw(*vertex_shader, pixel_shader, primitive_processing_result.host_draw_vertex_count,
@@ -5052,9 +5055,9 @@ void VulkanCommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last
 }
 #endif
 
-bool VulkanCommandProcessor::PrepareOcclusionQuery() {
+void VulkanCommandProcessor::BeginHostOcclusionQuery() {
   if (occlusion_query_state_ != OcclusionQueryState::kWaitingForDraw) {
-    return false;
+    return;
   }
   const u64 submission = GetCurrentSubmission();
   std::optional<u32> host_index = occlusion_query_ring_.Take(submission);
@@ -5064,15 +5067,22 @@ bool VulkanCommandProcessor::PrepareOcclusionQuery() {
       EndRenderPass();
       deferred_command_buffer_.CmdVkResetQueryPool(occlusion_query_pool_, *block,
                                                    OcclusionQueryRing::kBlockSize);
+      SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+          render_target_cache_->GetLastUpdateRenderPass(),
+          render_target_cache_->GetLastUpdateFramebuffer());
       host_index = occlusion_query_ring_.Take(submission);
     }
   }
   if (!host_index) {
     occlusion_query_state_ = OcclusionQueryState::kUnmeasurable;
-    return false;
+    return;
   }
+  // The title gets a count of samples, not just whether any passed.
+  deferred_command_buffer_.CmdVkBeginQuery(
+      occlusion_query_pool_, *host_index,
+      GetVulkanDevice()->GetProperties().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
   occlusion_query_index_ = *host_index;
-  return true;
+  occlusion_query_state_ = OcclusionQueryState::kMeasuring;
 }
 
 void VulkanCommandProcessor::OnDrawSkipped() {
@@ -5083,42 +5093,48 @@ void VulkanCommandProcessor::OnDrawSkipped() {
 }
 
 void VulkanCommandProcessor::EndHostOcclusionQuery(bool is_guest_query_over) {
-  if (occlusion_query_state_ == OcclusionQueryState::kInRenderPass) {
-    deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, occlusion_query_index_);
-    // If the guest query goes on, the samples of the draws so far would be lost: report visible.
-    occlusion_query_state_ = OcclusionQueryState::kUnmeasurable;
-    if (!is_guest_query_over) {
-      CountFrameEvent(g_frame_events.occlusion_split);
-    }
+  if (occlusion_query_state_ != OcclusionQueryState::kMeasuring) {
+    return;
   }
+  deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, occlusion_query_index_);
+  if (is_guest_query_over) {
+    occlusion_query_state_ = OcclusionQueryState::kUnmeasurable;
+    return;
+  }
+  occlusion_queries_pending_.AddPart(occlusion_query_index_, GetCurrentSubmission());
+  occlusion_query_state_ = OcclusionQueryState::kWaitingForDraw;
+  CountFrameEvent(g_frame_events.occlusion_split);
 }
 
 void VulkanCommandProcessor::DeliverCompletedOcclusionQueries() {
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
-  while (const auto result = occlusion_queries_pending_.TakeCompleted(submission_completed_)) {
-    u64 samples = 0;
-    if (!result->nothing_drawn &&
-        (!result->host_query ||
-         dfn.vkGetQueryPoolResults(vulkan_device->GetDevice(), occlusion_query_pool_,
-                                   *result->host_query, 1, sizeof(samples), &samples,
-                                   sizeof(samples), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)) {
-      // A failure is not expected after the fence: report visible rather than hide things.
-      REX_PERF_INC("occlusion_queries_unmeasured");
-      CountFrameEvent(g_frame_events.occlusion_reported_visible);
-      samples = static_cast<u64>(GetXenosSettings().query_occlusion_fake_sample_count.Get());
-    } else {
-      REX_PERF_INC("occlusion_queries_measured");
-      CountFrameEvent(g_frame_events.occlusion_measured);
-      if (samples == 0) {
-        REX_PERF_INC("occlusion_queries_hidden");
-        CountFrameEvent(g_frame_events.occlusion_zero);
-      }
-      samples = OcclusionSamplesToGuest(samples, u64{texture_cache_->GetDrawResolutionScaleX()} *
-                                                     texture_cache_->GetDrawResolutionScaleY());
-    }
-    WriteGuestOcclusionResult(result->address, samples);
-  }
+  occlusion_queries_pending_.DeliverCompleted(
+      submission_completed_,
+      [&](u32 first, u32 count, u64* samples) {
+        return dfn.vkGetQueryPoolResults(vulkan_device->GetDevice(), occlusion_query_pool_, first,
+                                         count, sizeof(u64) * count, samples, sizeof(u64),
+                                         VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+      },
+      [&](u32 address, std::optional<u64> result) {
+        u64 samples;
+        if (!result) {
+          REX_PERF_INC("occlusion_queries_unmeasured");
+          CountFrameEvent(g_frame_events.occlusion_reported_visible);
+          samples = static_cast<u64>(GetXenosSettings().query_occlusion_fake_sample_count.Get());
+        } else {
+          REX_PERF_INC("occlusion_queries_measured");
+          CountFrameEvent(g_frame_events.occlusion_measured);
+          if (*result == 0) {
+            REX_PERF_INC("occlusion_queries_hidden");
+            CountFrameEvent(g_frame_events.occlusion_zero);
+          }
+          samples =
+              OcclusionSamplesToGuest(*result, u64{texture_cache_->GetDrawResolutionScaleX()} *
+                                                   texture_cache_->GetDrawResolutionScaleY());
+        }
+        WriteGuestOcclusionResult(address, samples);
+      });
 }
 
 void VulkanCommandProcessor::PrepareForWait([[maybe_unused]] bool is_memory,

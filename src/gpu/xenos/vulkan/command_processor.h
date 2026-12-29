@@ -582,17 +582,16 @@ class VulkanCommandProcessor : public CommandProcessor {
   void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
 #endif
   /**
-   * Guest occlusion queries are measured inside render passes: takes a host query for the guest
-   * query that waits for its first draw. May end the render pass, as a new block of queries is
-   * reset outside of it.
-   *
-   * @return True when the caller must begin the query once in the render pass of the draw.
+   * Begins a host query if the open guest query has none, so that only the draws of the title
+   * count. Runs in the render pass of the draw, right before it. May restart the render pass, as a
+   * new block of queries is reset outside of it.
    */
-  bool PrepareOcclusionQuery();
+  void BeginHostOcclusionQuery();
   /**
    * Ends the host query, if one is active. Runs before the end of its render pass.
    *
-   * @param is_guest_query_over False when the render pass ends in the middle of the guest query.
+   * @param is_guest_query_over False in the middle of the guest query, which goes on with another
+   *                            host query at the next draw.
    */
   void EndHostOcclusionQuery(bool is_guest_query_over = false);
   /** Writes the results of the queries whose submissions have completed. */
@@ -875,19 +874,8 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   VkQueryPool occlusion_query_pool_ = VK_NULL_HANDLE;
   OcclusionQueryRing occlusion_query_ring_;
-  enum class OcclusionQueryState : u8 {
-    /** No guest query is open. */
-    kNone,
-    /** Begun by the guest: the host query begins with the first draw, in its render pass. */
-    kWaitingForDraw,
-    /** The host query occlusion_query_index_ is active. */
-    kInRenderPass,
-    /**
-     * Can't be measured (a render pass ended after drawing, no free query): reported as visible.
-     */
-    kUnmeasurable,
-  };
   OcclusionQueryState occlusion_query_state_ = OcclusionQueryState::kNone;
+  /** The active host query. */
   u32 occlusion_query_index_ = 0;
   /** The begin record of the open guest query. */
   u32 occlusion_query_begin_address_ = 0;

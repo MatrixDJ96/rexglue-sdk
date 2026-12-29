@@ -390,7 +390,7 @@ std::string HostPerfLog::ReportWork(f64 frames, const WorkStats& work) {
   if (e[20]) {
     report += std::format(
         "\n         occlusion queries per frame: {} begun, {} measured ({} with no samples), {} "
-        "reported visible unmeasured ({} split by a render pass), {} unpaired",
+        "reported visible unmeasured, {} splits by a render pass, {} unpaired",
         e[20], e[21], e[22], e[23], e[24], e[25]);
   }
 

@@ -116,6 +116,15 @@ class D3D12CommandProcessor : public CommandProcessor {
   void SubmitBarriers();
 
   /**
+   * Ends the host query, if one is active. Runs before draws that are not the title's, whose
+   * samples must not count, and before the end of the submission.
+   *
+   * @param is_guest_query_over False in the middle of the guest query, which goes on with another
+   *                            host query at the next draw.
+   */
+  void EndHostOcclusionQuery(bool is_guest_query_over = false);
+
+  /**
    * Finds or creates the root signature for a pipeline.
    *
    * @param pixel_shader Pixel shader of the pipeline, may be null.
@@ -437,10 +446,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Reads the timestamps of the submissions after first_submission up to last_submission. */
   void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
 #endif
-  /** Begins measuring the active guest occlusion query, if a host query is free. */
+  /**
+   * Begins a host query if the open guest query has none, so that only the draws of the title
+   * count. Runs right before a draw.
+   */
   void BeginHostOcclusionQuery();
-  /** Ends the active host query, if any. The guest query then counts as visible if it goes on. */
-  void EndHostOcclusionQuery();
   void FlushOcclusionQueryResolves();
   /** Writes the results of the completed submissions to the guest. Never waits for the GPU. */
   void DeliverCompletedOcclusionQueries();
@@ -671,20 +681,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   u64* occlusion_query_readback_mapping_ = nullptr;
   bool occlusion_query_resources_available_ = false;
   OcclusionQueryRing occlusion_query_ring_;
-  /**
-   * Xbox 360 Direct3D issues a query as two ZPASS_DONE events with different sample count addresses
-   * (begin and end), so the query is tracked by its host index, not by the guest address.
-   */
-  struct ActiveOcclusionQuery {
-    u32 begin_address = 0;
-    u32 host_index = UINT32_MAX;
-    /**
-     * False when the host query couldn't be kept (no free query, or the submission ended before the
-     * guest's end): reported as visible.
-     */
-    bool measurable = false;
-    bool valid = false;
-  } active_occlusion_query_;
+  OcclusionQueryState occlusion_query_state_ = OcclusionQueryState::kNone;
+  /** The active host query. */
+  u32 occlusion_query_index_ = 0;
+  /** The begin record of the open guest query. */
+  u32 occlusion_query_begin_address_ = 0;
   PendingOcclusionResults occlusion_queries_pending_;
   /**
    * Ended queries whose results haven't been resolved into the readback buffer yet: one run of

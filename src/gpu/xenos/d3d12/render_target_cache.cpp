@@ -4512,6 +4512,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         }
 
         command_processor_.SubmitBarriers();
+        command_processor_.EndHostOcclusionQuery();
         for (u32 j = 0; j <= static_cast<u32>(is_stencil_bit) * 7; ++j) {
           if (is_stencil_bit) {
             u32 transfer_stencil_bit = static_cast<u32>(1) << j;
@@ -4646,6 +4647,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
                   dest_rt_key.GetColorFormat() == xenos::ColorRenderTargetFormat::k_32_32_FLOAT)]
                                          [static_cast<size_t>(dest_rt_key.msaa_samples)]);
           command_processor_.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+          command_processor_.EndHostOcclusionQuery();
           command_list.D3DDrawInstanced(3, 1, 0, 0);
         } else {
           command_processor_.SubmitBarriers();
