@@ -222,7 +222,7 @@ REX_TEST_CASE_METHOD(Fixture, "a watch removed under the lock does not fire", "[
 }
 
 REX_TEST_CASE_METHOD(Fixture,
-                     "A CPU write fault widens to GPU written pages unless invalidation is exact",
+                     "A CPU write fault widens to GPU written pages, to textures or not at all",
                      "[gpu][xenos][shared_memory]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
@@ -246,6 +246,11 @@ REX_TEST_CASE_METHOD(Fixture,
   rex::u32 expected_pages = 40;
   int expected_fired = 1;
   SECTION("widening") {}
+  SECTION("sparing textures") {
+    shared.SetSpareTextures(true);
+    expected_pages = 32;
+    expected_fired = 0;
+  }
   SECTION("exact") {
     shared.SetExactWriteInvalidation(true);
     expected_start = kBlock + page;

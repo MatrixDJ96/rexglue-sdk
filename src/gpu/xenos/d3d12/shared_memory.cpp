@@ -36,6 +36,7 @@ bool D3D12SharedMemory::Initialize() {
   SetExactWriteInvalidation(command_processor_.GetXenosSettings().exact_write_invalidation.Get());
   SetSkipUnchangedUploads(
       command_processor_.GetXenosSettings().shared_memory_skip_unchanged_uploads.Get());
+  SetSpareTextures(command_processor_.GetXenosSettings().shared_memory_spare_textures.Get());
   SetProtectAhead(command_processor_.GetXenosSettings().shared_memory_protect_ahead.Get());
   InitializeCommon();
 

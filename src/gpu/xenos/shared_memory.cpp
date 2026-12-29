@@ -132,6 +132,11 @@ void SharedMemory::SetSkipUnchangedUploads(bool skip) {
   page_content_hashes_.assign(skip ? kBufferSize >> page_size_log2_ : 0, 0);
 }
 
+void SharedMemory::SetSpareTextures(bool spare) {
+  auto lock = AcquireLock();
+  spare_textures_ = spare;
+}
+
 void SharedMemory::SetProtectAhead(bool protect_ahead) {
   const size_t block_count = protect_ahead ? ((kBufferSize >> page_size_log2_) + 63) / 64 : 0;
   auto lock = AcquireLock();
@@ -784,6 +789,8 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   }
 
   if (!exact_range && !exact_write_invalidation_) {
+    const u32 exact_page_first = page_first;
+    const u32 exact_page_last = page_last;
     if (page_first & 63) {
       u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first];
       gpu_written_start &= (static_cast<u64>(1) << (page_first & 63)) - 1;
@@ -794,6 +801,24 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
       gpu_written_end &= ~((static_cast<u64>(1) << ((page_last & 63) + 1)) - 1);
       page_last = (page_last & ~static_cast<u32>(63)) +
                   (std::max(rex::tzcnt(gpu_written_end), static_cast<u8>(1)) - 1);
+    }
+    // Also stop the widening at watched ranges (textures) that the write itself doesn't touch.
+    // Widening is for buffer memory the CPU streams through, to take fewer access violations;
+    // spreading it over a neighboring texture only throws that texture away. Those pages stay
+    // protected, so a later write to one of them is still caught.
+    if (spare_textures_) {
+      const u32 bucket_first = (page_first << page_size_log2_) >> kWatchBucketSizeLog2;
+      const u32 bucket_last = (page_last << page_size_log2_) >> kWatchBucketSizeLog2;
+      for (u32 bucket = bucket_first; bucket <= bucket_last; ++bucket) {
+        for (const WatchNode* node = watch_buckets_[bucket]; node; node = node->bucket_node_next) {
+          const WatchRange* watched = node->range;
+          if (watched->page_last < exact_page_first) {
+            page_first = std::max(page_first, watched->page_last + 1);
+          } else if (watched->page_first > exact_page_last) {
+            page_last = std::min(page_last, watched->page_first - 1);
+          }
+        }
+      }
     }
   }
 

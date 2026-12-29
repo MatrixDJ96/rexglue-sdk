@@ -151,6 +151,11 @@ class XenosSettings : public SettingOwner {
               "what was last uploaded and skip the copy for unchanged pages (and the reload of "
               "textures whose pages are all unchanged)",
               kRequiresRestart);
+  REX_SETTING(bool, shared_memory_spare_textures, false,
+              "When a CPU write invalidates the memory around it, stop at textures the write "
+              "doesn't touch instead of reloading them too (experimental: misses texture changes "
+              "that nothing else catches)",
+              kRequiresRestart);
   REX_SETTING(bool, shared_memory_protect_ahead, true,
               "After a CPU write made a run of pages writable again, protect the whole run when "
               "the first part of it is uploaded, instead of one piece per upload (several times "
