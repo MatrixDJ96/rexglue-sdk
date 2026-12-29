@@ -412,6 +412,8 @@ class VulkanPresenter final : public Presenter {
     VkSurfaceKHR vulkan_surface = VK_NULL_HANDLE;
     uint32_t present_queue_family = UINT32_MAX;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    // At most one extra UI paint per streak of unsuccessful acquires.
+    bool acquire_retry_requested = false;
     VkExtent2D swapchain_extent = {};
     bool swapchain_is_fifo = false;
     std::vector<VkImage> swapchain_images;

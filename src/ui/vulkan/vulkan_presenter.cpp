@@ -1440,6 +1440,7 @@ VkSwapchainKHR VulkanPresenter::PaintContext::PrepareForSwapchainRetirement() {
   swapchain_extent.width = 0;
   swapchain_extent.height = 0;
   // The old swapchain must be destroyed externally.
+  acquire_retry_requested = false;
   VkSwapchainKHR old_swapchain = swapchain;
   swapchain = nullptr;
   return old_swapchain;
@@ -1596,12 +1597,29 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
 
   VkSemaphore acquire_semaphore = paint_submission.acquire_semaphore();
   uint32_t swapchain_image_index;
+  // On Win32 a minimized window may stop returning images. Yield to window
+  // events instead of waiting indefinitely while owning the paint path.
+#if REX_PLATFORM_WIN32
+  constexpr uint64_t kAcquireTimeoutNs = 150'000'000;
+#else
+  constexpr uint64_t kAcquireTimeoutNs = UINT64_MAX;
+#endif
   VkResult acquire_result =
-      dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
-                                VK_NULL_HANDLE, &swapchain_image_index);
+      dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, kAcquireTimeoutNs,
+                                acquire_semaphore, VK_NULL_HANDLE, &swapchain_image_index);
   switch (acquire_result) {
+    case VK_TIMEOUT:
+    case VK_NOT_READY:
+      // The drawers haven't run, so a UI-only overlay has no other source
+      // of paints. Do not keep waking an unavailable or minimized surface.
+      if (execute_ui_drawers && !paint_context_.acquire_retry_requested) {
+        paint_context_.acquire_retry_requested = true;
+        RequestUIPaintFromUIThread();
+      }
+      return PaintResult::kPresentSkipped;
     case VK_SUCCESS:
     case VK_SUBOPTIMAL_KHR:
+      paint_context_.acquire_retry_requested = false;
       break;
     case VK_ERROR_DEVICE_LOST:
       REXLOG_ERROR(
