@@ -2308,8 +2308,18 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     return false;
   }
   if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
-    return true;
+    // Skipping the draw leaves objects missing for that frame and corrupts any texture rendered by
+    // the skipped pass, so wait for the pipeline instead. Only the first use of a pipeline can
+    // stall, as without async compilation.
+    if (!GetXenosSettings().async_pipeline_wait.Get() ||
+        !pipeline_cache_->WaitForPipeline(
+            pipeline_handle,
+            std::chrono::milliseconds(GetXenosSettings().async_pipeline_wait_timeout_ms.Get()))) {
+      return true;
+    }
   }
+  // The background creation replaces the root signature once the pixel shader is translated.
+  root_signature = pipeline_cache_->GetRootSignatureByHandle(pipeline_handle);
 
   // Updating textures may bind pipelines.
   u32 used_texture_mask =

@@ -621,6 +621,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       pipelines_.emplace(description_hash, std::move(new_pipeline_owner));
       REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
       if (!creation_threads_.empty()) {
+        new_pipeline->is_pending.store(true, std::memory_order_release);
         {
           std::lock_guard<std::mutex> lock(creation_request_lock_);
           creation_queue_.push(new_pipeline);
@@ -990,6 +991,7 @@ bool PipelineCache::ConfigurePipeline(
         bound_rts, shader_writes_color_targets, shader_writes_depth);
     new_pipeline->pending_vertex_shader = vertex_shader;
     new_pipeline->pending_pixel_shader = pixel_shader;
+    new_pipeline->is_pending.store(true, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       creation_queue_.push(new_pipeline);
@@ -2945,12 +2947,71 @@ void PipelineCache::CreationThread(size_t thread_index) {
       pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
                                       std::memory_order_release);
     }
+    pipeline_to_create->is_pending.store(false, std::memory_order_release);
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       --creation_threads_busy_;
     }
   }
+}
+
+bool PipelineCache::WaitForPipeline(void* handle, std::chrono::milliseconds timeout) {
+  const Pipeline* target = reinterpret_cast<const Pipeline*>(handle);
+  if (!target->is_pending.load(std::memory_order_acquire)) {
+    return target->state.load(std::memory_order_acquire) != nullptr;
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+
+  // Help creating the queued pipelines (highest priority first) until the needed one exists, or has
+  // been attempted.
+  while (target->is_pending.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline) {
+    Pipeline* pipeline_to_create;
+    {
+      std::lock_guard<std::mutex> lock(creation_request_lock_);
+      if (creation_queue_.empty()) {
+        break;
+      }
+      pipeline_to_create = creation_queue_.top();
+      creation_queue_.pop();
+    }
+    PipelineRuntimeDescription runtime_description;
+    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
+      pipeline_to_create->state.store(nullptr, std::memory_order_release);
+    } else {
+      ID3D12PipelineState* state = CreateD3D12Pipeline(runtime_description);
+      if (state) {
+        REX_PERF_INC("pipelines_created_on_gpu_thread");
+      }
+      pipeline_to_create->state.store(state, std::memory_order_release);
+    }
+    pipeline_to_create->is_pending.store(false, std::memory_order_release);
+  }
+  if (!target->is_pending.load(std::memory_order_acquire)) {
+    return target->state.load(std::memory_order_acquire) != nullptr;
+  }
+
+  // The pipeline may be being created by a background thread - wait for all threads to finish, the
+  // same way as when waiting for all queued pipelines.
+  bool await_creation_completion_event;
+  {
+    std::lock_guard<std::mutex> lock(creation_request_lock_);
+    await_creation_completion_event = creation_threads_busy_ != 0;
+    if (await_creation_completion_event) {
+      creation_completion_event_->Reset();
+      creation_completion_set_event_ = true;
+    }
+  }
+  if (await_creation_completion_event) {
+    creation_request_cond_.notify_one();
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now());
+    rex::platform::Wait(creation_completion_event_.get(), false,
+                        std::max(remaining, std::chrono::milliseconds(0)));
+  }
+  return target->state.load(std::memory_order_acquire) != nullptr;
 }
 
 size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
@@ -2969,6 +3030,7 @@ size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
     PipelineRuntimeDescription runtime_description;
     if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
       pipeline_to_create->state.store(nullptr, std::memory_order_release);
+      pipeline_to_create->is_pending.store(false, std::memory_order_release);
       continue;
     }
     ID3D12PipelineState* state = CreateD3D12Pipeline(runtime_description);
@@ -2976,6 +3038,7 @@ size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
       ++created_count;
     }
     pipeline_to_create->state.store(state, std::memory_order_release);
+    pipeline_to_create->is_pending.store(false, std::memory_order_release);
   }
   return created_count;
 }

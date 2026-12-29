@@ -108,6 +108,21 @@ class PipelineCache {
   ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
     return reinterpret_cast<const Pipeline*>(handle)->state.load(std::memory_order_acquire);
   }
+  ID3D12RootSignature* GetRootSignatureByHandle(void* handle) const {
+    return reinterpret_cast<const Pipeline*>(handle)->root_signature.load(
+        std::memory_order_acquire);
+  }
+
+  /**
+   * Blocks until the pipeline, queued for background creation, has been created or its creation has
+   * failed, creating queued pipelines on the calling thread in priority order in the meantime. Used
+   * instead of skipping a draw whose pipeline isn't ready yet.
+   *
+   * @param handle Handle from ConfigurePipeline.
+   * @param timeout The longest wait. A pipeline this thread is creating is finished first.
+   * @return Whether the pipeline is available.
+   */
+  bool WaitForPipeline(void* handle, std::chrono::milliseconds timeout);
 
  private:
   REX_PACKED_STRUCT(ShaderStoredHeader, {
@@ -378,6 +393,8 @@ class PipelineCache {
     /** Null if creation failed. */
     std::atomic<ID3D12PipelineState*> state{nullptr};
     std::atomic<ID3D12RootSignature*> root_signature{nullptr};
+    /** Queued or being created. When false with a null state, creation has failed. */
+    std::atomic<bool> is_pending{false};
     PipelineRuntimeDescription description;
     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
