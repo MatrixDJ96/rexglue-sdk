@@ -33,12 +33,14 @@
 #include "gpu/xenos/fable2/fable2_terrain_tess.h"
 #include "gpu/xenos/frame_dump.h"
 #include "gpu/xenos/frame_events.h"
+#include "gpu/xenos/late_memexport.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/readback_addresses.h"
 #include "gpu/xenos/xenos_counters.h"
 #include <rex/xenos/texture.h>
 #include "gpu/xenos/sampler_info.h"
+#include "gpu/xenos/shared_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/packet.h>
@@ -331,6 +333,44 @@ std::optional<PhysicalRange> CommandProcessor::ComputeMemexportOnCPU(
     return std::nullopt;
   }
   return PhysicalRange{written_start, written_length};
+}
+
+bool CommandProcessor::IsMemexportReadbackLate(const Shader& vertex_shader) const {
+  return GetXenosSettings().readback_memexport_late.Get() &&
+         vertex_shader.GetUcodeDataHash() == 0xBAC4E55F76EF5FB5;
+}
+
+bool CommandProcessor::BeginLateMemexport(LateMemexport& late, u64 submission) const {
+  late.submission = submission;
+  late.before.clear();
+  for (const PhysicalRange& range : late.ranges) {
+    const u8* guest = GetPhysicalForWrite(physical_memory_, range.address, range.length);
+    if (!guest) {
+      return false;
+    }
+    late.before.insert(late.before.end(), guest, guest + range.length);
+  }
+  return true;
+}
+
+void CommandProcessor::FinishLateMemexport(const LateMemexport& late, const u8* output,
+                                           SharedMemory& shared_memory) {
+  const u8* before = late.before.data();
+  for (const PhysicalRange& range : late.ranges) {
+    if (u8* guest = GetPhysicalForWrite(physical_memory_, range.address, range.length)) {
+      MergeLateMemexport(guest, before, output, range.length);
+      // The CPU wrote to one of the pages in the meantime: the GPU may have uploaded the old bytes.
+      if (!shared_memory.IsRangeWrittenByGPU(range.address, range.length)) {
+        {
+          auto lock = shared_memory.AcquireLock();
+          shared_memory.OnPhysicalWrite(range, true);
+        }
+        InvalidateAllVertexBufferResidency();
+      }
+    }
+    before += range.length;
+    output += range.length;
+  }
 }
 
 bool CommandProcessor::ShouldForceReadbackResolve(u32 address) const {

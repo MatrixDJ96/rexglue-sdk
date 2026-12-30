@@ -132,6 +132,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   PhysicalRange OnPhysicalWrite(PhysicalRange range, bool exact_range) override;
 
+  /** Returns whether every page of the range still holds what the GPU wrote. */
+  bool IsRangeWrittenByGPU(u32 start, u32 length);
+
   /**
    * Makes a CPU write fault invalidate only its pages instead of widening to the nearest GPU
    * written pages. Takes the memory watch lock.

@@ -1689,6 +1689,8 @@ void D3D12CommandProcessor::ShutdownContext() {
     }
   }
   memexport_readback_buffers_.clear();
+  late_memexports_.clear();
+  late_memexports_free_.clear();
 
   gpu::d3d12::objects::ReleaseAndNull(scratch_buffer_);
   scratch_buffer_size_ = 0;
@@ -2830,7 +2832,9 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
         memexport_total_size += memexport_range.size_bytes;
       }
       if (memexport_total_size != 0) {
-        if (GetXenosSettings().readback_memexport_fast.Get()) {
+        if (IsMemexportReadbackLate(*vertex_shader) && !memexport_used_pixel) {
+          IssueDrawMemexportReadbackLatePath(memexport_total_size);
+        } else if (GetXenosSettings().readback_memexport_fast.Get()) {
           IssueDrawMemexportReadbackFastPath(memexport_total_size);
         } else {
           IssueDrawMemexportReadbackFullPath(memexport_total_size);
@@ -3001,6 +3005,73 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
   }
   readback.current_index = read_index;
   return true;
+}
+
+bool D3D12CommandProcessor::IssueDrawMemexportReadbackLatePath(u32 total_size) {
+  // A second export to a range must see the first one's output in guest memory.
+  for (const auto& pending : late_memexports_) {
+    for (const PhysicalRange& range : pending.ranges) {
+      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+        const u32 address = memexport_range.base_address_dwords << 2;
+        if (address < range.address + range.length &&
+            range.address < address + memexport_range.size_bytes) {
+          return IssueDrawMemexportReadbackFullPath(total_size);
+        }
+      }
+    }
+  }
+
+  LateMemexportBuffer late;
+  if (!late_memexports_free_.empty()) {
+    late = std::move(late_memexports_free_.back());
+    late_memexports_free_.pop_back();
+  }
+  late.ranges.clear();
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    late.ranges.push_back({memexport_range.base_address_dwords << 2, memexport_range.size_bytes});
+  }
+  if (late.size < total_size) {
+    late.buffer.Reset();
+    late.size = 0;
+    const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+    D3D12_RESOURCE_DESC buffer_desc;
+    const u32 size = AlignReadbackBufferSize(total_size);
+    gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, size, D3D12_RESOURCE_FLAG_NONE);
+    void* mapping = nullptr;
+    if (FAILED(provider.GetDevice()->CreateCommittedResource(
+            &gpu::d3d12::objects::kHeapPropertiesReadback, provider.GetHeapFlagCreateNotZeroed(),
+            &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&late.buffer))) ||
+        FAILED(late.buffer->Map(0, nullptr, &mapping))) {
+      return IssueDrawMemexportReadbackFullPath(total_size);
+    }
+    late.mapping = reinterpret_cast<const u8*>(mapping);
+    late.size = size;
+  }
+  if (!BeginLateMemexport(late, submission_current_)) {
+    return IssueDrawMemexportReadbackFullPath(total_size);
+  }
+
+  shared_memory_->UseAsCopySource();
+  SubmitBarriers();
+  u32 readback_offset = 0;
+  for (const PhysicalRange& range : late.ranges) {
+    deferred_command_list_.D3DCopyBufferRegion(late.buffer.Get(), readback_offset,
+                                               shared_memory_->GetBuffer(), range.address,
+                                               range.length);
+    readback_offset += range.length;
+  }
+  late_memexports_.push_back(std::move(late));
+  return true;
+}
+
+void D3D12CommandProcessor::FinishCompletedLateMemexports() {
+  while (!late_memexports_.empty() &&
+         late_memexports_.front().submission <= submission_completed_) {
+    FinishLateMemexport(late_memexports_.front(), late_memexports_.front().mapping,
+                        *shared_memory_);
+    late_memexports_free_.push_back(std::move(late_memexports_.front()));
+    late_memexports_.pop_front();
+  }
 }
 
 bool D3D12CommandProcessor::IssueCopy() {
@@ -3306,6 +3377,7 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   }
 #endif
   DeliverCompletedOcclusionQueries();
+  FinishCompletedLateMemexports();
 
   while (command_allocator_submitted_first_) {
     if (command_allocator_submitted_first_->last_usage_submission > submission_completed_) {

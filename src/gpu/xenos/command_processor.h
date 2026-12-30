@@ -50,6 +50,7 @@ namespace rex::gpu {
 class XenosGraphicsDriverBase;
 class XenosSettings;
 class Shader;
+class SharedMemory;
 
 enum class ReadbackResolveMode : u8 {
   kDisabled,
@@ -433,6 +434,31 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * nullopt, having written nothing, otherwise.
    */
   std::optional<PhysicalRange> ComputeMemexportOnCPU(const Shader& vertex_shader) const;
+
+  /** A memexport whose output goes to guest memory once its submission has completed. */
+  struct LateMemexport {
+    u64 submission = 0;
+    std::vector<PhysicalRange> ranges;
+    /** What the guest memory of the ranges held at the draw, one range after the other. */
+    std::vector<u8> before;
+  };
+  /**
+   * True for the memexport shader of Fable II whose output the CPU never reads (watched during a
+   * battle: 219 draws, no access before the memory was freed), with readback_memexport_late on.
+   * Its output still has to reach guest memory, or the next upload of its pages would bring the
+   * old bytes back.
+   */
+  bool IsMemexportReadbackLate(const Shader& vertex_shader) const;
+  /** Records what the ranges hold now. Returns false if they can't be accessed. */
+  bool BeginLateMemexport(LateMemexport& late, u64 submission) const;
+  /**
+   * Writes the output of a completed late memexport to guest memory, except where the CPU has
+   * written since the draw.
+   *
+   * @param output The output, one range after the other.
+   */
+  void FinishLateMemexport(const LateMemexport& late, const u8* output,
+                           SharedMemory& shared_memory);
   /**
    * True when a resolve to guest base address `address` should be force-read back to
    * guest memory even with readback_resolve disabled (readback_resolve_force_addresses).

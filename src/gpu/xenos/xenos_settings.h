@@ -204,6 +204,9 @@ class XenosSettings : public SettingOwner {
               "sees the data from one memexport draw back also when the GPU is behind, rather than "
               "alternating between the previous and the current draw. A copy that was not "
               "submitted yet still takes the full readback");
+  REX_SETTING(bool, readback_memexport_late, false,
+              "Give the guest the output of a memexport shader of Fable II that only the GPU reads "
+              "when the GPU has finished it, instead of waiting for it at the draw");
   REX_SETTING(bool, terrain_tess_cpu, false,
               "Compute Fable II's terrain tessellation factors on the CPU so the memexport draw "
               "does not wait for the GPU every frame");

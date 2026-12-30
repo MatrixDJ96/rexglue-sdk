@@ -1909,6 +1909,15 @@ void VulkanCommandProcessor::ShutdownContext() {
     }
   }
   memexport_readback_buffers_.clear();
+  for (auto& late : late_memexports_) {
+    late_memexports_free_.push_back(std::move(late));
+  }
+  late_memexports_.clear();
+  for (LateMemexportBuffer& late : late_memexports_free_) {
+    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, late.buffer);
+    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, late.memory);
+  }
+  late_memexports_free_.clear();
 
   resolve_downscale_buffer_size_ = 0;
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
@@ -4298,7 +4307,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       memexport_total_size += memexport_range.size_bytes;
     }
     if (memexport_total_size) {
-      if (GetXenosSettings().readback_memexport_fast.Get()) {
+      if (IsMemexportReadbackLate(*vertex_shader) && !memexport_used_pixel) {
+        IssueDrawMemexportReadbackLatePath(memexport_total_size);
+      } else if (GetXenosSettings().readback_memexport_fast.Get()) {
         IssueDrawMemexportReadbackFastPath(memexport_total_size);
       } else {
         IssueDrawMemexportReadbackFullPath(memexport_total_size);
@@ -4543,6 +4554,87 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
 
   readback.current_index = read_index;
   return true;
+}
+
+bool VulkanCommandProcessor::IssueDrawMemexportReadbackLatePath(u32 total_size) {
+  // A second export to a range must see the first one's output in guest memory.
+  for (const auto& pending : late_memexports_) {
+    for (const PhysicalRange& range : pending.ranges) {
+      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+        const u32 address = memexport_range.base_address_dwords << 2;
+        if (address < range.address + range.length &&
+            range.address < address + memexport_range.size_bytes) {
+          return IssueDrawMemexportReadbackFullPath(total_size);
+        }
+      }
+    }
+  }
+
+  LateMemexportBuffer late;
+  if (!late_memexports_free_.empty()) {
+    late = std::move(late_memexports_free_.back());
+    late_memexports_free_.pop_back();
+  }
+  late.ranges.clear();
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    late.ranges.push_back({memexport_range.base_address_dwords << 2, memexport_range.size_bytes});
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  if (late.size < total_size) {
+    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, late.buffer);
+    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, late.memory);
+    late.size = 0;
+    const u32 size = AlignReadbackBufferSize(total_size);
+    if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+            vulkan_device, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            gpu::vulkan::objects::MemoryPurpose::kReadback, late.buffer, late.memory)) {
+      return IssueDrawMemexportReadbackFullPath(total_size);
+    }
+    late.size = size;
+    if (dfn.vkMapMemory(device, late.memory, 0, VK_WHOLE_SIZE, 0, &late.mapping) != VK_SUCCESS) {
+      dfn.vkDestroyBuffer(device, late.buffer, nullptr);
+      dfn.vkFreeMemory(device, late.memory, nullptr);
+      return IssueDrawMemexportReadbackFullPath(total_size);
+    }
+  }
+  if (!BeginLateMemexport(late, GetCurrentSubmission())) {
+    late_memexports_free_.push_back(std::move(late));
+    return IssueDrawMemexportReadbackFullPath(total_size);
+  }
+
+  shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+  SubmitBarriers(true);
+  VkDeviceSize readback_offset = 0;
+  for (const PhysicalRange& range : late.ranges) {
+    const VkBufferCopy readback_region = {range.address, readback_offset, range.length};
+    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), late.buffer, 1,
+                                             &readback_region);
+    readback_offset += range.length;
+  }
+  PushBufferMemoryBarrier(late.buffer, 0, total_size, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_ACCESS_HOST_READ_BIT);
+  late_memexports_.push_back(std::move(late));
+  return true;
+}
+
+void VulkanCommandProcessor::FinishCompletedLateMemexports() {
+  while (!late_memexports_.empty() &&
+         late_memexports_.front().submission <= submission_completed_) {
+    LateMemexportBuffer& late = late_memexports_.front();
+    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+    VkMappedMemoryRange memory_range = {};
+    memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    memory_range.memory = late.memory;
+    memory_range.size = VK_WHOLE_SIZE;
+    vulkan_device->GetFunctions().vkInvalidateMappedMemoryRanges(vulkan_device->GetDevice(), 1,
+                                                                 &memory_range);
+    FinishLateMemexport(late, reinterpret_cast<const u8*>(late.mapping), *shared_memory_);
+    late_memexports_free_.push_back(std::move(late));
+    late_memexports_.pop_front();
+  }
 }
 
 bool VulkanCommandProcessor::IssueCopy() {
@@ -5293,6 +5385,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
 #endif
   CollectGPUTimeBreakdown();
   DeliverCompletedOcclusionQueries();
+  FinishCompletedLateMemexports();
 
   while (!submissions_in_flight_semaphores_.empty()) {
     const auto& semaphore_submission = submissions_in_flight_semaphores_.front();

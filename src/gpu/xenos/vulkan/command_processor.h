@@ -561,6 +561,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueCopyReadbackResolvePath();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
+  /** Copies the output now and gives it to the guest after the submission (LateMemexport). */
+  bool IssueDrawMemexportReadbackLatePath(u32 total_size);
+  void FinishCompletedLateMemexports();
 
   void SplitPendingBarrier();
 
@@ -882,6 +885,15 @@ class VulkanCommandProcessor : public CommandProcessor {
   PendingOcclusionResults occlusion_queries_pending_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+  struct LateMemexportBuffer : LateMemexport {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    void* mapping = nullptr;
+    u32 size = 0;
+  };
+  /** In the order of their submissions. */
+  std::deque<LateMemexportBuffer> late_memexports_;
+  std::vector<LateMemexportBuffer> late_memexports_free_;
   /**
    * How many memexport readbacks each (address, size) key has had in the frame
    * memexport_readback_counts_frame_, so that repeated exports to the same range within a frame

@@ -423,6 +423,9 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool IssueCopyReadbackResolvePath();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
+  /** Copies the output now and gives it to the guest after the submission (LateMemexport). */
+  bool IssueDrawMemexportReadbackLatePath(u32 total_size);
+  void FinishCompletedLateMemexports();
 
   /** Returns a COPY_DEST buffer for reading GPU data back, synchronized right after use. */
   ID3D12Resource* RequestReadbackBuffer(u32 size);
@@ -675,6 +678,14 @@ class D3D12CommandProcessor : public CommandProcessor {
   u32 readback_buffer_size_ = 0;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+  struct LateMemexportBuffer : LateMemexport {
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    const u8* mapping = nullptr;
+    u32 size = 0;
+  };
+  /** In the order of their submissions. */
+  std::deque<LateMemexportBuffer> late_memexports_;
+  std::vector<LateMemexportBuffer> late_memexports_free_;
 
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> occlusion_query_heap_;
   Microsoft::WRL::ComPtr<ID3D12Resource> occlusion_query_readback_;

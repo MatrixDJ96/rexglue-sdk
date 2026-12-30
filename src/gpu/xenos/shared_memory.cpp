@@ -783,6 +783,17 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
   return UploadMergedRanges(&range, 1, 1);
 }
 
+bool SharedMemory::IsRangeWrittenByGPU(u32 start, u32 length) {
+  auto lock = AcquireLock();
+  for (u32 page = start >> page_size_log2_; page <= (start + length - 1) >> page_size_log2_;
+       ++page) {
+    if (!(system_page_flags_valid_and_gpu_written_[page >> 6] & (u64{1} << (page & 63)))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_range) {
   u32 physical_address_start = range.address;
   u32 length = range.length;
