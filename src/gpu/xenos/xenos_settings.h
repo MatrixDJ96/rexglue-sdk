@@ -134,7 +134,8 @@ class XenosSettings : public SettingOwner {
               "When the game renders the frame in two tiles (the same draws twice, the second "
               "time with a window offset, because the frame doesn't fit EDRAM), rasterize the "
               "first tile's draws over the whole frame and drop the second tile's (Fable II: "
-              "about 850 of 5,000 draws per frame). Vulkan only");
+              "about 850 of 5,000 draws per frame). Not used with "
+              "hdr_output on Direct3D 12");
   REX_SETTING(bool, edram_merge_tiles_early, true,
               "Decide on dropping a draw of the second tile (edram_merge_tiles) before setting the "
               "draw up instead of just before its render targets are updated. Vulkan only");

@@ -30,6 +30,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/draw_extent_estimator.h"
+#include "gpu/xenos/tile_merge.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/types.h>
@@ -117,6 +118,9 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool IsDrawResolutionScaled() const {
     return GetDrawResolutionScaleX() > 1 || GetDrawResolutionScaleY() > 1;
   }
+
+  /** Merging of the tiles of a frame rendered in two tiles (edram_merge_tiles), see TileMerge. */
+  TileMerge::Draw GetTileMergeDrawAction(u64 bin_select, u64 bin_mask);
 
   /** Destroys the render targets that no EDRAM ownership range references. */
   virtual void ClearCache();
@@ -589,6 +593,20 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   std::optional<ResolveSource> FindResolveSource(
       const draw_state::ResolveRequest& resolve_info) const;
 
+  /**
+   * Called once at the start of every resolve. Finds out whether it is that of the second tile of a
+   * merged frame (GetTileMergeDrawAction), whose rows are below the first tile's in the host color
+   * render target, not at the top of EDRAM. The functions below are for that resolve.
+   */
+  void BeginTileMergeResolve(const draw_state::ResolveRequest& resolve_info);
+  /** Moves the source down to the merged rows. False when it doesn't hold them. */
+  bool MoveToMergedTile(const draw_state::ResolveRequest& resolve_info,
+                        ResolveSource& source) const;
+  /** How many tiles below the EDRAM tiles being dumped the source rows are in the render target. */
+  u32 GetMergedTileDumpShift(RenderTargetKey key) const;
+  /** The rows to clear besides the rectangle itself, if any. */
+  std::optional<Transfer::Rectangle> GetMergedTileClear(const Transfer::Rectangle& rectangle) const;
+
   struct ClearTarget {
     RenderTarget* render_target;
     Transfer::Rectangle rectangle;
@@ -628,6 +646,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
 
  private:
+  TileMerge tile_merge_;
+  /** Rows between the merged second tile and the EDRAM tiles it stands for, 0 in other resolves. */
+  u32 resolve_source_row_offset_ = 0;
+  RenderTargetKey resolve_source_row_offset_key_;
+
   const xenos::RegisterFile& register_file_;
   const XenosSettings& settings_;
   u32 draw_resolution_scale_x_;

@@ -1327,8 +1327,8 @@ std::optional<D3D12RenderTargetCache::DirectResolve> D3D12RenderTargetCache::Pre
   }
 
   // One render target must own the whole source area, with the layout the resolve assumes.
-  const std::optional<ResolveSource> source = FindResolveSource(resolve_info);
-  if (!source) {
+  std::optional<ResolveSource> source = FindResolveSource(resolve_info);
+  if (!source || !MoveToMergedTile(resolve_info, *source)) {
     return std::nullopt;
   }
   direct_resolve.source = *source;
@@ -1543,6 +1543,8 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
     g_frame_dump.AddResolve(resolve_info);
   }
 
+  BeginTileMergeResolve(resolve_info);
+
   // HDR output (hdr_output): resolves from the promoted frontbuffer render
   // target read it as 7e3; the one into the frontbuffer also keeps a float16
   // copy for the swap (after copying, below).
@@ -1725,6 +1727,13 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
           clear_values[1] = resolve_info.GetColorClearValue();
           PerformTransfersAndResolveClears(2, clear_render_targets, clear_transfers_, clear_values,
                                            &clear_rectangle);
+          if (const auto merged_rectangle = GetMergedTileClear(clear_rectangle)) {
+            // The same for the rows the second tile was really drawn to.
+            clear_transfers_[0].clear();
+            clear_transfers_[1].clear();
+            PerformTransfersAndResolveClears(2, clear_render_targets, clear_transfers_,
+                                             clear_values, &*merged_rectangle);
+          }
         }
         cleared = true;
       } break;
@@ -5625,11 +5634,25 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
     constexpr u32 kDumpRootParameterOffsetsBit = static_cast<u32>(1) << kDumpRootParameterOffsets;
     DumpOffsets offsets;
     offsets.source_base_tiles = rt_key.base_tiles;
+    // The second tile of a merged frame: its rows are in the render target this many tiles below
+    // the EDRAM tiles being dumped.
+    const u32 source_shift_tiles = GetMergedTileDumpShift(rt_key);
     ResolveCopyDumpRectangle::Dispatch dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
     u32 dispatch_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
     for (u32 i = 0; i < dispatch_count; ++i) {
       const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
       offsets.dispatch_first_tile = dump_base + dispatch.offset;
+      if (source_shift_tiles) {
+        const auto shifted = TileMerge::ShiftDumpSource(offsets.dispatch_first_tile,
+                                                        rt_key.base_tiles, source_shift_tiles);
+        if (!shifted) {
+          REXGPU_WARN("Merged tile resolve: can't address the second tile's rows (shift {})",
+                      source_shift_tiles);
+          continue;
+        }
+        offsets.dispatch_first_tile = shifted->first;
+        offsets.source_base_tiles = shifted->second;
+      }
       if (last_offsets != offsets) {
         last_offsets = offsets;
         root_parameters_set &= ~kDumpRootParameterOffsetsBit;

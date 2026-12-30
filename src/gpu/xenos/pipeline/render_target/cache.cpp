@@ -1031,6 +1031,78 @@ std::optional<RenderTargetCache::ResolveSource> RenderTargetCache::FindResolveSo
   return source;
 }
 
+TileMerge::Draw RenderTargetCache::GetTileMergeDrawAction(u64 bin_select, u64 bin_mask) {
+  if (GetPath() != Path::kHostRenderTargets || !settings_.edram_merge_tiles.Get()) {
+    return {};
+  }
+  const auto surface_info = register_file_.Get<xenos::reg::RB_SURFACE_INFO>();
+  const u32 pitch_tiles = ((surface_info.surface_pitch << static_cast<u32>(
+                                surface_info.msaa_samples >= xenos::MSAASamples::k4X)) +
+                           (xenos::kEDRAMTileWidthSamples - 1)) /
+                          xenos::kEDRAMTileWidthSamples;
+  return tile_merge_.GetDraw(register_file_, GetRenderTargetUseFrame(), bin_select, bin_mask,
+                             GetRenderTargetHeight(pitch_tiles, surface_info.msaa_samples));
+}
+
+void RenderTargetCache::BeginTileMergeResolve(const draw_state::ResolveRequest& resolve_info) {
+  resolve_source_row_offset_ = 0;
+  if (!tile_merge_.IsSecondTileResolve(register_file_, GetRenderTargetUseFrame(), resolve_info)) {
+    return;
+  }
+  const draw_state::ResolveEDRAMLayout color = resolve_info.color_edram_info;
+  resolve_source_row_offset_ = tile_merge_.GetRowOffset();
+  resolve_source_row_offset_key_ = {};
+  resolve_source_row_offset_key_.base_tiles = resolve_info.color_original_base;
+  resolve_source_row_offset_key_.pitch_tiles_at_32bpp =
+      color.pitch_tiles >> static_cast<u32>(color.format_is_64bpp);
+  resolve_source_row_offset_key_.msaa_samples = color.msaa_samples;
+  resolve_source_row_offset_key_.resource_format = static_cast<u32>(
+      GetColorResourceFormat(static_cast<xenos::ColorRenderTargetFormat>(color.format)));
+  // Done with this frame's tiles.
+  tile_merge_.Finish();
+}
+
+bool RenderTargetCache::MoveToMergedTile(const draw_state::ResolveRequest& resolve_info,
+                                         ResolveSource& source) const {
+  if (!resolve_source_row_offset_) {
+    return true;
+  }
+  if (source.render_target->GetKey() != resolve_source_row_offset_key_) {
+    return false;
+  }
+  source.y += resolve_source_row_offset_;
+  return source.y + (resolve_info.height_div_8 << xenos::kResolveAlignmentPixelsLog2) <=
+         GetRenderTargetHeight(resolve_source_row_offset_key_.pitch_tiles_at_32bpp,
+                               resolve_source_row_offset_key_.msaa_samples);
+}
+
+u32 RenderTargetCache::GetMergedTileDumpShift(RenderTargetKey key) const {
+  if (!resolve_source_row_offset_ || key != resolve_source_row_offset_key_) {
+    return 0;
+  }
+  return resolve_source_row_offset_ /
+         (xenos::kEDRAMTileHeightSamples >>
+          static_cast<u32>(key.msaa_samples >= xenos::MSAASamples::k2X)) *
+         key.GetPitchTiles();
+}
+
+std::optional<RenderTargetCache::Transfer::Rectangle> RenderTargetCache::GetMergedTileClear(
+    const Transfer::Rectangle& rectangle) const {
+  if (!resolve_source_row_offset_) {
+    return std::nullopt;
+  }
+  Transfer::Rectangle merged = rectangle;
+  merged.y_pixels += resolve_source_row_offset_;
+  const u32 height_limit =
+      GetRenderTargetHeight(resolve_source_row_offset_key_.pitch_tiles_at_32bpp,
+                            resolve_source_row_offset_key_.msaa_samples);
+  if (merged.y_pixels >= height_limit) {
+    return std::nullopt;
+  }
+  merged.height_pixels = std::min(merged.height_pixels, height_limit - merged.y_pixels);
+  return merged;
+}
+
 std::optional<RenderTargetCache::ClearTarget> RenderTargetCache::FindClearThrough4xViewTarget(
     u32 view_base_tiles, u32 view_pitch_tiles, const Transfer::Rectangle& view_rectangle,
     bool is_depth, u32 format) const {

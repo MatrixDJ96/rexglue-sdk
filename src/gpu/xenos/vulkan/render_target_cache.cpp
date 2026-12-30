@@ -1165,19 +1165,8 @@ std::optional<VulkanRenderTargetCache::DirectResolve> VulkanRenderTargetCache::P
 
   // One render target must own the whole source area, with the layout the resolve assumes.
   std::optional<ResolveSource> source = FindResolveSource(resolve_info);
-  if (!source) {
+  if (!source || !MoveToMergedTile(resolve_info, *source)) {
     return std::nullopt;
-  }
-  if (resolve_source_row_offset_) {
-    if (source->render_target->GetKey() != resolve_source_row_offset_key_) {
-      return std::nullopt;
-    }
-    source->y += resolve_source_row_offset_;
-    if (source->y + (resolve_info.height_div_8 << xenos::kResolveAlignmentPixelsLog2) >
-        GetRenderTargetHeight(resolve_source_row_offset_key_.pitch_tiles_at_32bpp,
-                              resolve_source_row_offset_key_.msaa_samples)) {
-      return std::nullopt;
-    }
   }
   direct_resolve.source = *source;
   direct_resolve.width = static_cast<u32>(resolve_info.coordinate_info.width_div_8)
@@ -1446,23 +1435,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   const VkDevice device = vulkan_device->GetDevice();
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
 
-  // The resolves of a frame whose two tiles were merged (GetTileMergeDrawAction): the second tile's
-  // rows are below the first tile's in the host color render target, not at the top of EDRAM.
-  resolve_source_row_offset_ = 0;
-  if (tile_merge_.IsSecondTileResolve(GetRegisterFile(), command_processor_.GetCurrentFrame(),
-                                      resolve_info)) {
-    const draw_state::ResolveEDRAMLayout color = resolve_info.color_edram_info;
-    resolve_source_row_offset_ = tile_merge_.GetRowOffset();
-    resolve_source_row_offset_key_ = {};
-    resolve_source_row_offset_key_.base_tiles = resolve_info.color_original_base;
-    resolve_source_row_offset_key_.pitch_tiles_at_32bpp =
-        color.pitch_tiles >> static_cast<u32>(color.format_is_64bpp);
-    resolve_source_row_offset_key_.msaa_samples = color.msaa_samples;
-    resolve_source_row_offset_key_.resource_format = static_cast<u32>(
-        GetColorResourceFormat(static_cast<xenos::ColorRenderTargetFormat>(color.format)));
-    // Done with this frame's tiles.
-    tile_merge_.Finish();
-  }
+  BeginTileMergeResolve(resolve_info);
 
   // Direct resolve: a copy of one host render target's rectangle straight into the host textures
   // that hold this data.
@@ -1654,21 +1627,12 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
           clear_values[1] = resolve_info.GetColorClearValue();
           PerformTransfersAndResolveClears(2, clear_render_targets, clear_transfers_, clear_values,
                                            &clear_rectangle);
-          if (resolve_source_row_offset_) {
+          if (const auto merged_rectangle = GetMergedTileClear(clear_rectangle)) {
             // The same for the rows the second tile was really drawn to.
-            Transfer::Rectangle merged_rectangle = clear_rectangle;
-            merged_rectangle.y_pixels += resolve_source_row_offset_;
-            const RenderTargetKey merged_key = resolve_source_row_offset_key_;
-            const u32 merged_height_limit =
-                GetRenderTargetHeight(merged_key.pitch_tiles_at_32bpp, merged_key.msaa_samples);
-            if (merged_rectangle.y_pixels < merged_height_limit) {
-              merged_rectangle.height_pixels = std::min(
-                  merged_rectangle.height_pixels, merged_height_limit - merged_rectangle.y_pixels);
-              clear_transfers_[0].clear();
-              clear_transfers_[1].clear();
-              PerformTransfersAndResolveClears(2, clear_render_targets, clear_transfers_,
-                                               clear_values, &merged_rectangle);
-            }
+            clear_transfers_[0].clear();
+            clear_transfers_[1].clear();
+            PerformTransfersAndResolveClears(2, clear_render_targets, clear_transfers_,
+                                             clear_values, &*merged_rectangle);
           }
         }
         cleared = true;
@@ -1724,21 +1688,6 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   }
 
   return copied && cleared;
-}
-
-TileMerge::Draw VulkanRenderTargetCache::GetTileMergeDrawAction(u64 bin_select, u64 bin_mask) {
-  if (path_ != Path::kHostRenderTargets ||
-      !command_processor_.GetXenosSettings().edram_merge_tiles.Get()) {
-    return {};
-  }
-  const auto surface_info = GetRegisterFile().Get<xenos::reg::RB_SURFACE_INFO>();
-  const u32 pitch_tiles = ((surface_info.surface_pitch << static_cast<u32>(
-                                surface_info.msaa_samples >= xenos::MSAASamples::k4X)) +
-                           (xenos::kEDRAMTileWidthSamples - 1)) /
-                          xenos::kEDRAMTileWidthSamples;
-  return tile_merge_.GetDraw(GetRegisterFile(), command_processor_.GetCurrentFrame(), bin_select,
-                             bin_mask,
-                             GetRenderTargetHeight(pitch_tiles, surface_info.msaa_samples));
 }
 
 bool VulkanRenderTargetCache::TryForwardClearThrough4xView(
@@ -6208,13 +6157,7 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
     offsets.source_base_tiles = rt_key.base_tiles;
     // The second tile of a merged frame: its rows are in the render target this many tiles below
     // the EDRAM tiles being dumped.
-    const u32 source_shift_tiles =
-        resolve_source_row_offset_ && rt_key == resolve_source_row_offset_key_
-            ? resolve_source_row_offset_ /
-                  (xenos::kEDRAMTileHeightSamples >>
-                   static_cast<u32>(rt_key.msaa_samples >= xenos::MSAASamples::k2X)) *
-                  rt_key.GetPitchTiles()
-            : 0;
+    const u32 source_shift_tiles = GetMergedTileDumpShift(rt_key);
     ResolveCopyDumpRectangle::Dispatch dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
     u32 dispatch_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
     // With a source shift, the offsets are found for each dispatch separately.

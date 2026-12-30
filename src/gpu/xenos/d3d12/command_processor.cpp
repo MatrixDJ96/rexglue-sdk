@@ -2408,6 +2408,18 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   bool memexport_used = memexport_used_vertex || memexport_used_pixel;
 
+  // A frame rendered in two tiles: the first tile's draws cover the second tile's rows as well, and
+  // the second tile's draws are dropped. Not with HDR output: the copy of its frontbuffer doesn't
+  // know about the merged rows.
+  TileMerge::Draw tile_merge_draw;
+  if (is_rasterization_done && !memexport_used_vertex && !GetXenosSettings().hdr_output.Get()) {
+    tile_merge_draw = render_target_cache_->GetTileMergeDrawAction(bin_select_, bin_mask_);
+  }
+  if (tile_merge_draw.action == TileMerge::DrawAction::kSkip) {
+    ++g_frame_dump.totals.tile_draws_merged;
+    return true;
+  }
+
   if (!BeginSubmission(true)) {
     return false;
   }
@@ -2553,6 +2565,15 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
       host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader();
   bool ps_writes_depth = pixel_shader && pixel_shader->IsDepthWritten();
 
+  // A draw of the second of two merged tiles that the first tile didn't include: the host viewport
+  // and scissor are those it would have without the tile's window offset (the render target cache
+  // has seen the real one).
+  u32& window_offset = (*register_file_)[xenos::Register::PA_SC_WINDOW_OFFSET];
+  const u32 window_offset_saved = window_offset;
+  if (tile_merge_draw.action == TileMerge::DrawAction::kDrawWithoutWindowOffset) {
+    window_offset = 0;
+  }
+
   draw_state::HostViewport viewport_info;
   if (host_viewport_cache_.Get(
           GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, true,
@@ -2563,6 +2584,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
 
   draw_state::Scissor scissor;
   draw_state::GetScissor(regs, scissor);
+  if (tile_merge_draw.scissor_bottom > scissor.offset[1] + scissor.extent[1]) {
+    // Down to the bottom of the frame.
+    scissor.extent[1] = tile_merge_draw.scissor_bottom - scissor.offset[1];
+  }
+  window_offset = window_offset_saved;
   scissor.offset[0] *= draw_resolution_scale_x;
   scissor.offset[1] *= draw_resolution_scale_y;
   scissor.extent[0] *= draw_resolution_scale_x;
