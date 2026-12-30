@@ -2540,6 +2540,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
 
   // Bind the pipeline after everything that may bind other pipelines.
   if (current_guest_pipeline_ != pipeline_handle) {
+    if (last_guest_pipeline_ != pipeline_handle) {
+      other_guest_pipeline_ = std::exchange(last_guest_pipeline_, pipeline_handle);
+    } else if (other_guest_pipeline_) {
+      // Nvidia's driver may draw with the texture indices of the draw before a dispatch if the same
+      // graphics pipeline comes back after it, so another one is bound in between.
+      deferred_command_list_.SetPipelineStateHandle(other_guest_pipeline_);
+    }
     deferred_command_list_.SetPipelineStateHandle(pipeline_handle);
     current_guest_pipeline_ = pipeline_handle;
     current_external_pipeline_ = nullptr;

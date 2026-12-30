@@ -727,6 +727,9 @@ class D3D12CommandProcessor : public CommandProcessor {
    */
   void* current_guest_pipeline_;
   ID3D12PipelineState* current_external_pipeline_;
+  /** The last guest pipeline bound, and the last one that was not the same, or null. */
+  void* last_guest_pipeline_ = nullptr;
+  void* other_guest_pipeline_ = nullptr;
 
   ID3D12RootSignature* current_graphics_root_signature_;
   RootBindfulExtraParameterIndices current_graphics_root_bindful_extras_;
