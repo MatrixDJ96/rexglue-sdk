@@ -972,7 +972,7 @@ void RenderTargetCache::GetResolveCopyDispatchesToDump(
 
 std::optional<RenderTargetCache::ResolveSource> RenderTargetCache::FindResolveSource(
     const draw_state::ResolveRequest& resolve_info) const {
-  if (GetPath() != Path::kHostRenderTargets || IsDrawResolutionScaled()) {
+  if (GetPath() != Path::kHostRenderTargets) {
     return std::nullopt;
   }
   u32 span_base, span_row_length, span_rows, span_pitch;

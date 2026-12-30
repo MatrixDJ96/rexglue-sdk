@@ -649,6 +649,11 @@ struct REX_GPU_XENOS_API ResolveRequest {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
   }
 
+  /** Whether the copy stretches the first covered pixel over the edge that draws leave out. */
+  bool FillsHalfPixelOffset() const {
+    return (IsCopyingDepth() ? depth_edram_info : color_edram_info).fill_half_pixel_offset != 0;
+  }
+
   /**
    * Returns the EDRAM tile span of the copy source, see GetResolveEDRAMTileSpan.
    *

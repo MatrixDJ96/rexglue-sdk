@@ -274,8 +274,7 @@ class XenosSettings : public SettingOwner {
               "Copy resolves of 8888 and 2:10:10:10 color render targets straight into the host "
               "textures that hold the resolved picture, instead of reloading those textures from "
               "guest memory: 0 = off, 1 = single-sampled render targets only, 2 = also averaged "
-              "multisampled 8888 ones (may differ from the normal path by one rounding step). "
-              "Not used with resolution scaling",
+              "multisampled 8888 ones (may differ from the normal path by one rounding step)",
               Range{0, 2}, kRequiresRestart);
   REX_SETTING(bool, resolve_direct_mip_chains, false,
               "With resolve_direct_to_texture, also write resolves directly into the mip levels "

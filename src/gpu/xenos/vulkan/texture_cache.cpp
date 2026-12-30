@@ -526,21 +526,26 @@ void VulkanTextureCache::CommitDirectResolve(const draw_state::ResolveRequest& r
         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
   }
   command_processor_.SubmitBarriers(true);
+  const bool fill_half_pixel_offset = resolve_info.FillsHalfPixelOffset();
   for (const DirectResolveTarget& target : GetDirectResolveTargets()) {
-    VkImageCopy region = {};
-    region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.srcSubresource.layerCount = 1;
-    region.srcOffset.x = static_cast<i32>(source_x);
-    region.srcOffset.y = static_cast<i32>(source_y);
-    region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.dstSubresource.mipLevel = target.level;
-    region.dstSubresource.layerCount = 1;
-    region.dstOffset.x = static_cast<i32>(target.x);
-    region.dstOffset.y = static_cast<i32>(target.y);
-    region.extent = {target.width, target.height, 1};
-    command_processor_.GetDeferredCommandBuffer().CmdVkCopyOrResolveImage(
-        mode, source_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        static_cast<VulkanTexture*>(target.texture)->GetImage(), new_layout, region);
+    for (const DirectResolveCopy& copy : GetDirectResolveCopies(
+             source_x, source_y, target.x, target.y, target.width, target.height,
+             GetDrawResolutionScaleX(), GetDrawResolutionScaleY(), fill_half_pixel_offset)) {
+      VkImageCopy region = {};
+      region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      region.srcSubresource.layerCount = 1;
+      region.srcOffset.x = static_cast<i32>(copy.source_x);
+      region.srcOffset.y = static_cast<i32>(copy.source_y);
+      region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      region.dstSubresource.mipLevel = target.level;
+      region.dstSubresource.layerCount = 1;
+      region.dstOffset.x = static_cast<i32>(copy.dest_x);
+      region.dstOffset.y = static_cast<i32>(copy.dest_y);
+      region.extent = {copy.width, copy.height, 1};
+      command_processor_.GetDeferredCommandBuffer().CmdVkCopyOrResolveImage(
+          mode, source_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          static_cast<VulkanTexture*>(target.texture)->GetImage(), new_layout, region);
+    }
   }
   FinishDirectResolve(resolve_info, is_memory_written);
 }
@@ -3066,7 +3071,7 @@ bool VulkanTextureCache::Initialize() {
     max_anisotropy_ = xenos::AnisoFilter::kDisabled;
   }
 
-  if (GetXenosSettings().resolve_direct_to_texture.Get() && !IsDrawResolutionScaled()) {
+  if (GetXenosSettings().resolve_direct_to_texture.Get()) {
     struct DirectResolveFormat {
       xenos::TextureFormat guest_format;
       VkFormat host_format;

@@ -108,6 +108,22 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   bool AreDirectResolveTargetsOnlyDependents(const draw_state::ResolveRequest& resolve_info);
   size_t GetDirectResolveTargetCount() const { return direct_resolve_targets_.size(); }
 
+  /** A copy of host pixels, in the source and in the destination. */
+  struct DirectResolveCopy {
+    u32 source_x, source_y, dest_x, dest_y, width, height;
+    bool operator==(const DirectResolveCopy&) const = default;
+  };
+  using DirectResolveCopies = std::vector<DirectResolveCopy>;
+  /**
+   * The copies of a direct resolve, which don't overlap, for a rectangle in guest pixels. With
+   * fill_half_pixel_offset the first covered pixel is stretched over the scale / 2 host pixels on
+   * the left and the top that the guest's half-pixel offset leaves uncovered, as the resolve to
+   * memory does.
+   */
+  static DirectResolveCopies GetDirectResolveCopies(u32 source_x, u32 source_y, u32 dest_x,
+                                                    u32 dest_y, u32 width, u32 height, u32 scale_x,
+                                                    u32 scale_y, bool fill_half_pixel_offset);
+
   static u32 GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle);
   /** The host swizzle with red and blue exchanged (see Texture::SetRedBlueExchanged). */
   static u32 ExchangeRedBlueInSwizzle(u32 host_swizzle);
@@ -519,7 +535,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   struct DirectResolveTarget {
     Texture* texture;
     u32 level;
-    u32 x, y, width, height;
+    u32 x, y, width, height; /**< In guest pixels. */
   };
   const std::vector<DirectResolveTarget>& GetDirectResolveTargets() const {
     return direct_resolve_targets_;

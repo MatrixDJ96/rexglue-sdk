@@ -391,9 +391,10 @@ void TextureCache::GetDirectResolveLevels(const Texture& texture,
                                           std::vector<std::pair<u32, u32>>& levels_out) const {
   levels_out.clear();
   const TextureKey& key = texture.GetKey();
-  if (IsDrawResolutionScaled() || key.dimension != xenos::DataDimension::k2DOrStacked ||
-      key.depth_or_array_size_minus_1 || key.signed_separate || key.scaled_resolve || !key.tiled ||
-      !IsDirectResolveFormat(key.format)) {
+  // Resolves write at the draw resolution, so only textures that have it can be copied to.
+  if ((key.scaled_resolve != 0) != IsDrawResolutionScaled() ||
+      key.dimension != xenos::DataDimension::k2DOrStacked || key.depth_or_array_size_minus_1 ||
+      key.signed_separate || !key.tiled || !IsDirectResolveFormat(key.format)) {
     return;
   }
   const xenos::GuestTextureLayout& layout = texture.GetGuestLayout();
@@ -440,7 +441,7 @@ void TextureCache::RemoveDirectResolveCandidate(const Texture& texture) {
 bool TextureCache::PrepareDirectResolve(const draw_state::ResolveRequest& resolve_info, u32 width,
                                         u32 height) {
   direct_resolve_targets_.clear();
-  if (IsDrawResolutionScaled() || !width || !height) {
+  if (!width || !height) {
     return false;
   }
   const xenos::reg::RB_COPY_DEST_INFO dest_info = resolve_info.copy_dest_info;
@@ -535,6 +536,28 @@ bool TextureCache::PrepareDirectResolve(const draw_state::ResolveRequest& resolv
     direct_resolve_targets_.push_back(target);
   }
   return !direct_resolve_targets_.empty();
+}
+
+TextureCache::DirectResolveCopies TextureCache::GetDirectResolveCopies(
+    u32 source_x, u32 source_y, u32 dest_x, u32 dest_y, u32 width, u32 height, u32 scale_x,
+    u32 scale_y, bool fill_half_pixel_offset) {
+  source_x *= scale_x;
+  source_y *= scale_y;
+  dest_x *= scale_x;
+  dest_y *= scale_y;
+  width *= scale_x;
+  height *= scale_y;
+  const u32 fill_x = fill_half_pixel_offset ? scale_x >> 1 : 0;
+  const u32 fill_y = fill_half_pixel_offset ? scale_y >> 1 : 0;
+  DirectResolveCopies copies;
+  // The columns and rows of the edge one by one (or none), then the rest.
+  for (u32 y = 0; y <= fill_y; ++y) {
+    for (u32 x = 0; x <= fill_x; ++x) {
+      copies.push_back({source_x + fill_x, source_y + fill_y, dest_x + x, dest_y + y,
+                        x == fill_x ? width - fill_x : 1, y == fill_y ? height - fill_y : 1});
+    }
+  }
+  return copies;
 }
 
 bool TextureCache::AreDirectResolveTargetsOnlyDependents(

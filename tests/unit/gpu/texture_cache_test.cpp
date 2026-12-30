@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <vector>
 
 #include <rex/settings_registry.h>
@@ -457,6 +458,65 @@ REX_TEST_CASE_METHOD(DirectResolveFixture,
   CHECK(cache.loads == 2);
   CHECK_FALSE(cache.BoundTexture(0)->IsRedBlueExchanged());
   CHECK(cache.binding_masks.size() == 2);
+}
+
+REX_TEST_CASE_METHOD(DirectResolveFixture, "A direct resolve at a scaled resolution",
+                     "[gpu][texture_cache]") {
+  TestSharedMemory scaled_shared(title);
+  TestTextureCache scaled(registers, settings, scaled_shared, 2, 2);
+  scaled.scaled_resolve_supported = true;
+  scaled.direct_resolve_supported = true;
+  scaled.RequestTextures(1);
+  REQUIRE(scaled.BoundTexture(0)->GetKey().scaled_resolve == 0);
+  const auto resolve = Resolve(address, 64);
+  // The texture made of the memory has the guest's resolution.
+  CHECK_FALSE(scaled.PrepareDirectResolve(resolve, 64, 64));
+
+  scaled.MarkRangeAsResolved(resolve.copy_dest_extent_start, resolve.copy_dest_extent_length);
+  scaled.RequestTextures(1);
+  REQUIRE(scaled.BoundTexture(0)->GetKey().scaled_resolve == 1);
+  const auto loads = scaled.loads;
+
+  REQUIRE(scaled.PrepareDirectResolve(resolve, 64, 64));
+  REQUIRE(scaled.GetDirectResolveTargets().size() == 1);
+  CHECK(scaled.GetDirectResolveTargets()[0].texture == scaled.BoundTexture(0));
+  CHECK(scaled.GetDirectResolveTargets()[0].width == 64);
+  scaled.MarkRangeAsResolved(resolve.copy_dest_extent_start, resolve.copy_dest_extent_length);
+  scaled.FinishDirectResolve(resolve, true);
+  scaled.RequestTextures(1);
+  CHECK(scaled.loads == loads);
+}
+
+REX_TEST_CASE("The copies of a direct resolve fill the edge the half-pixel offset leaves out",
+              "[gpu][texture_cache]") {
+  using rex::u32;
+  constexpr u32 kSize = 8;
+  for (const u32 scale : {1u, 2u, 3u, 4u, 7u}) {
+    for (const bool fill : {false, true}) {
+      CAPTURE(scale, fill);
+      const auto copies =
+          TestTextureCache::GetDirectResolveCopies(16, 8, 24, 32, kSize, kSize, scale, scale, fill);
+      const u32 edge = fill ? scale / 2 : 0;
+      CHECK(copies.size() == (edge + 1) * (edge + 1));
+      const u32 size = kSize * scale;
+      std::vector<u32> writes(size * size);
+      bool right_source = true;
+      for (const auto& copy : copies) {
+        for (u32 y = 0; y < copy.height; ++y) {
+          for (u32 x = 0; x < copy.width; ++x) {
+            const u32 to_x = copy.dest_x + x - 24 * scale;
+            const u32 to_y = copy.dest_y + y - 32 * scale;
+            REQUIRE((to_x < size && to_y < size));
+            ++writes[to_y * size + to_x];
+            right_source &= copy.source_x + x == 16 * scale + std::max(to_x, edge) &&
+                            copy.source_y + y == 8 * scale + std::max(to_y, edge);
+          }
+        }
+      }
+      CHECK(right_source);
+      CHECK(std::ranges::all_of(writes, [](u32 count) { return count == 1; }));
+    }
+  }
 }
 
 REX_TEST_CASE_METHOD(DirectResolveFixture, "Another texture of the memory is loaded again",

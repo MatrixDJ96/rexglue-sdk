@@ -206,7 +206,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     }
   }
 
-  if (path_ == Path::kHostRenderTargets && !IsDrawResolutionScaled()) {
+  if (path_ == Path::kHostRenderTargets) {
     resolve_direct_to_texture_ =
         command_processor_.GetXenosSettings().resolve_direct_to_texture.Get();
   }
@@ -1277,7 +1277,8 @@ bool VulkanRenderTargetCache::EnsureDirectConvert(bool is_depth, bool is_multisa
     image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     image_create_info.imageType = VK_IMAGE_TYPE_2D;
     image_create_info.format = format;
-    image_create_info.extent = {kDirectConvertImageSize, kDirectConvertImageSize, 1};
+    image_create_info.extent = {kDirectConvertImageSize * GetDrawResolutionScaleX(),
+                                kDirectConvertImageSize * GetDrawResolutionScaleY(), 1};
     image_create_info.mipLevels = 1;
     image_create_info.arrayLayers = 1;
     image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1376,15 +1377,19 @@ void VulkanRenderTargetCache::RunDirectConvert(const DirectResolve& direct_resol
   command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, convert.pipeline_layout, 0,
                                          static_cast<u32>(std::size(descriptor_sets)),
                                          descriptor_sets, 0, nullptr);
-  const DirectConvertConstants constants = {
-      {static_cast<i32>(direct_resolve.source.x), static_cast<i32>(direct_resolve.source.y)},
-      {direct_resolve.width, direct_resolve.height},
-      direct_resolve.samples[0],
-      direct_resolve.samples[1],
-      static_cast<u32>(depth_float24_round_)};
+  const u32 scale_x = GetDrawResolutionScaleX();
+  const u32 scale_y = GetDrawResolutionScaleY();
+  const u32 width = direct_resolve.width * scale_x;
+  const u32 height = direct_resolve.height * scale_y;
+  const DirectConvertConstants constants = {{static_cast<i32>(direct_resolve.source.x * scale_x),
+                                             static_cast<i32>(direct_resolve.source.y * scale_y)},
+                                            {width, height},
+                                            direct_resolve.samples[0],
+                                            direct_resolve.samples[1],
+                                            static_cast<u32>(depth_float24_round_)};
   command_buffer.CmdVkPushConstants(convert.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                     sizeof(constants), &constants);
-  command_buffer.CmdVkDispatch((direct_resolve.width + 7) / 8, (direct_resolve.height + 7) / 8, 1);
+  command_buffer.CmdVkDispatch((width + 7) / 8, (height + 7) / 8, 1);
   command_processor_.PushImageMemoryBarrier(
       convert.image, gpu::vulkan::objects::BuildSubresourceRange(),
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,

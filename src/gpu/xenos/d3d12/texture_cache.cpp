@@ -1293,35 +1293,40 @@ void D3D12TextureCache::CommitDirectResolve(const draw_state::ResolveRequest& re
   }
   command_processor_.SubmitBarriers();
   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
+  const bool fill_half_pixel_offset = resolve_info.FillsHalfPixelOffset();
   for (const DirectResolveTarget& target : GetDirectResolveTargets()) {
     ID3D12Resource* dest = static_cast<D3D12Texture*>(target.texture)->GetResource();
-    if (resolve) {
-      D3D12_RECT source_rect;
-      source_rect.left = static_cast<LONG>(source_x);
-      source_rect.top = static_cast<LONG>(source_y);
-      source_rect.right = static_cast<LONG>(source_x + target.width);
-      source_rect.bottom = static_cast<LONG>(source_y + target.height);
-      command_list.D3DResolveSubresourceRegion(dest, target.level, target.x, target.y, source, 0,
-                                               source_rect, resolve_format,
-                                               D3D12_RESOLVE_MODE_AVERAGE);
-    } else {
-      D3D12_TEXTURE_COPY_LOCATION location_dest;
-      location_dest.pResource = dest;
-      location_dest.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      location_dest.SubresourceIndex = target.level;
-      D3D12_TEXTURE_COPY_LOCATION location_source;
-      location_source.pResource = source;
-      location_source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      location_source.SubresourceIndex = 0;
-      D3D12_BOX source_box;
-      source_box.left = source_x;
-      source_box.top = source_y;
-      source_box.front = 0;
-      source_box.right = source_x + target.width;
-      source_box.bottom = source_y + target.height;
-      source_box.back = 1;
-      command_list.D3DCopyTextureRegion(&location_dest, target.x, target.y, 0, &location_source,
-                                        &source_box);
+    for (const DirectResolveCopy& copy : GetDirectResolveCopies(
+             source_x, source_y, target.x, target.y, target.width, target.height,
+             GetDrawResolutionScaleX(), GetDrawResolutionScaleY(), fill_half_pixel_offset)) {
+      if (resolve) {
+        D3D12_RECT source_rect;
+        source_rect.left = static_cast<LONG>(copy.source_x);
+        source_rect.top = static_cast<LONG>(copy.source_y);
+        source_rect.right = static_cast<LONG>(copy.source_x + copy.width);
+        source_rect.bottom = static_cast<LONG>(copy.source_y + copy.height);
+        command_list.D3DResolveSubresourceRegion(dest, target.level, copy.dest_x, copy.dest_y,
+                                                 source, 0, source_rect, resolve_format,
+                                                 D3D12_RESOLVE_MODE_AVERAGE);
+      } else {
+        D3D12_TEXTURE_COPY_LOCATION location_dest;
+        location_dest.pResource = dest;
+        location_dest.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        location_dest.SubresourceIndex = target.level;
+        D3D12_TEXTURE_COPY_LOCATION location_source;
+        location_source.pResource = source;
+        location_source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        location_source.SubresourceIndex = 0;
+        D3D12_BOX source_box;
+        source_box.left = copy.source_x;
+        source_box.top = copy.source_y;
+        source_box.front = 0;
+        source_box.right = copy.source_x + copy.width;
+        source_box.bottom = copy.source_y + copy.height;
+        source_box.back = 1;
+        command_list.D3DCopyTextureRegion(&location_dest, copy.dest_x, copy.dest_y, 0,
+                                          &location_source, &source_box);
+      }
     }
   }
   FinishDirectResolve(resolve_info, is_memory_written);
