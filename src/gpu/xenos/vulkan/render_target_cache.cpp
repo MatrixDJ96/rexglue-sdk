@@ -1727,7 +1727,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 }
 
 TileMerge::Draw VulkanRenderTargetCache::GetTileMergeDrawAction(u64 bin_select, u64 bin_mask) {
-  if (path_ != Path::kHostRenderTargets || IsDrawResolutionScaled() ||
+  if (path_ != Path::kHostRenderTargets ||
       !command_processor_.GetXenosSettings().edram_merge_tiles.Get()) {
     return {};
   }

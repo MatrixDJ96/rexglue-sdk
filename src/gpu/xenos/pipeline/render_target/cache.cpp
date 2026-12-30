@@ -1034,8 +1034,8 @@ std::optional<RenderTargetCache::ResolveSource> RenderTargetCache::FindResolveSo
 std::optional<RenderTargetCache::ClearTarget> RenderTargetCache::FindClearThrough4xViewTarget(
     u32 view_base_tiles, u32 view_pitch_tiles, const Transfer::Rectangle& view_rectangle,
     bool is_depth, u32 format) const {
-  if (GetPath() != Path::kHostRenderTargets || IsDrawResolutionScaled() || !view_pitch_tiles ||
-      !view_rectangle.width_pixels || !view_rectangle.height_pixels) {
+  if (GetPath() != Path::kHostRenderTargets || !view_pitch_tiles || !view_rectangle.width_pixels ||
+      !view_rectangle.height_pixels) {
     return std::nullopt;
   }
   // 4x: 40 x 8 pixels per tile.
