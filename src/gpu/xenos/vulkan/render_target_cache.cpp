@@ -1772,7 +1772,9 @@ bool VulkanRenderTargetCache::TryForwardClearThrough4xView(
   // Clear them.
   for (u32 i = 0; i < 2; ++i) {
     if (targets[i]) {
-      TakeOwnershipForClear(*targets[i], clear_transfers_[0]);
+      if (!TakeOwnershipForClear(*targets[i], clear_transfers_[0])) {
+        return false;
+      }
       PerformTransfersAndResolveClears(1, &targets[i]->render_target, clear_transfers_, &values[i],
                                        &targets[i]->rectangle);
       if (g_frame_dump.IsActive()) {
@@ -2259,7 +2261,7 @@ u32 VulkanRenderTargetCache::GetMaxRenderTargetHeight() const {
 }
 
 std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::CreateRenderTarget(
-    RenderTargetKey key) {
+    RenderTargetKey key, [[maybe_unused]] u32 tile_rows) {
   REX_PROFILE_SCOPE("gpu");
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();

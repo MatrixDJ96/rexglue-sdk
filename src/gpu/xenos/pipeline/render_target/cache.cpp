@@ -508,10 +508,11 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   RenderTargetKey rt_keys[1 + xenos::kMaxColorRenderTargets];
   RenderTarget* rts[1 + xenos::kMaxColorRenderTargets];
   u32 rt_lengths_tiles[1 + xenos::kMaxColorRenderTargets];
-  u32 length_used_tiles_at_32bpp =
+  const u32 tile_rows_used =
       ((height_used << static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X)) +
        (xenos::kEDRAMTileHeightSamples - 1)) /
-      xenos::kEDRAMTileHeightSamples * pitch_tiles_at_32bpp;
+      xenos::kEDRAMTileHeightSamples;
+  u32 length_used_tiles_at_32bpp = tile_rows_used * pitch_tiles_at_32bpp;
   for (u32 i = 0; i < edram_bases_sorted_count; ++i) {
     const std::pair<u32, u32>& rt_base_index = edram_bases_sorted[i];
     u32 rt_base = rt_base_index.first;
@@ -523,7 +524,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     rt_key.is_depth = rt_bit_index == 0;
     rt_key.resource_format = resource_formats[rt_bit_index];
     if (!interlock_barrier_only) {
-      RenderTarget* render_target = GetOrCreateRenderTarget(rt_key);
+      RenderTarget* render_target = GetOrCreateRenderTarget(rt_key, tile_rows_used);
       if (!render_target) {
         return false;
       }
@@ -1125,7 +1126,7 @@ std::optional<RenderTargetCache::ClearTarget> RenderTargetCache::FindClearThroug
   return ClearTarget{owner, rectangle};
 }
 
-void RenderTargetCache::TakeOwnershipForClear(const ClearTarget& target,
+bool RenderTargetCache::TakeOwnershipForClear(const ClearTarget& target,
                                               std::vector<Transfer>& transfers_out) {
   transfers_out.clear();
   const RenderTargetKey target_key = target.render_target->GetKey();
@@ -1140,9 +1141,14 @@ void RenderTargetCache::TakeOwnershipForClear(const ClearTarget& target,
        xenos::kEDRAMTileHeightSamples) *
           pitch_tiles +
       (rectangle.x_pixels + rectangle.width_pixels - 1) / xenos::kEDRAMTileWidthSamples + 1;
+  if (!EnsureRenderTargetRows(*target.render_target,
+                              (end_tiles + (pitch_tiles - 1)) / pitch_tiles)) {
+    return false;
+  }
   // Keeps the render target from being given to another surface.
   target.render_target->SetLastUseFrame(GetRenderTargetUseFrame());
   ChangeOwnership(target_key, start_tiles, end_tiles - start_tiles, &transfers_out, &rectangle);
+  return true;
 }
 
 bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
@@ -1272,6 +1278,10 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
                      depth_clear_start_tiles_wrapped - color_clear_start_tiles_wrapped);
   }
 
+  const u32 clear_tile_rows =
+      (((clear_rectangle.y_pixels + clear_rectangle.height_pixels) << msaa_samples_y_log2) +
+       (xenos::kEDRAMTileHeightSamples - 1)) /
+      xenos::kEDRAMTileHeightSamples;
   RenderTargetKey depth_render_target_key;
   RenderTarget* depth_render_target = nullptr;
   if (depth_clear_length_tiles) {
@@ -1280,7 +1290,7 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     depth_render_target_key.msaa_samples = msaa_samples;
     depth_render_target_key.is_depth = 1;
     depth_render_target_key.resource_format = resolve_info.depth_edram_info.format;
-    depth_render_target = GetOrCreateRenderTarget(depth_render_target_key);
+    depth_render_target = GetOrCreateRenderTarget(depth_render_target_key, clear_tile_rows);
     if (!depth_render_target) {
       depth_render_target_key = RenderTargetKey();
       depth_clear_length_tiles = 0;
@@ -1295,7 +1305,7 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     color_render_target_key.is_depth = 0;
     color_render_target_key.resource_format = static_cast<u32>(GetColorResourceFormat(
         static_cast<xenos::ColorRenderTargetFormat>(resolve_info.color_edram_info.format)));
-    color_render_target = GetOrCreateRenderTarget(color_render_target_key);
+    color_render_target = GetOrCreateRenderTarget(color_render_target_key, clear_tile_rows);
     if (!color_render_target) {
       color_render_target_key = RenderTargetKey();
       color_clear_length_tiles = 0;
@@ -1336,7 +1346,21 @@ void RenderTargetCache::PixelShaderInterlockFullEDRAMBarrierPlaced() {
   ownership_ranges_.emplace(0, empty_range);
 }
 
-RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(RenderTargetKey key) {
+bool RenderTargetCache::EnsureRenderTargetRows(RenderTarget& render_target, u32 tile_rows) {
+  const u64 old_memory_usage = render_target.GetHostMemoryUsage();
+  if (!GrowRenderTarget(render_target, tile_rows)) {
+    return false;
+  }
+  const u64 memory_usage = render_target.GetHostMemoryUsage();
+  if (memory_usage != old_memory_usage) {
+    render_targets_host_memory_usage_ += memory_usage - old_memory_usage;
+    REX_PERF_SET("render_target_memory_bytes", static_cast<i64>(render_targets_host_memory_usage_));
+  }
+  return true;
+}
+
+RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(RenderTargetKey key,
+                                                                            u32 tile_rows) {
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
   auto it_rt = render_targets_.find(key);
   RenderTarget* render_target;
@@ -1345,7 +1369,7 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
   } else if (RenderTarget* reused = ReuseRenderTarget(key)) {
     render_target = reused;
   } else {
-    std::unique_ptr<RenderTarget> created = CreateRenderTarget(key);
+    std::unique_ptr<RenderTarget> created = CreateRenderTarget(key, tile_rows);
     render_target = created.get();
     u32 width = key.GetWidth();
     u32 height = GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples);
@@ -1372,6 +1396,9 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
     REX_PERF_SET("render_targets_live", static_cast<i64>(render_targets_.size()));
   }
   if (render_target) {
+    if (!EnsureRenderTargetRows(*render_target, tile_rows)) {
+      return nullptr;
+    }
     render_target->SetLastUseFrame(GetRenderTargetUseFrame());
   }
   return render_target;
