@@ -581,8 +581,14 @@ void TextureCache::FinishDirectResolve(const draw_state::ResolveRequest& resolve
                                        bool is_memory_written) {
   SharedMemory& shared_memory = GetSharedMemory();
   if (!is_memory_written) {
-    shared_memory.InvalidateWatchesInRange(resolve_info.copy_dest_extent_start,
-                                           resolve_info.copy_dest_extent_length);
+    if (IsDrawResolutionScaled()) {
+      // As the copy would, or the targets are looked up as unscaled after a CPU write.
+      MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
+                          resolve_info.copy_dest_extent_length);
+    } else {
+      shared_memory.InvalidateWatchesInRange(resolve_info.copy_dest_extent_start,
+                                             resolve_info.copy_dest_extent_length);
+    }
   }
   for (const DirectResolveTarget& target : direct_resolve_targets_) {
     Texture& texture = *target.texture;

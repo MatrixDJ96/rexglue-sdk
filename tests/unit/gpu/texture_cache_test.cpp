@@ -485,6 +485,16 @@ REX_TEST_CASE_METHOD(DirectResolveFixture, "A direct resolve at a scaled resolut
   scaled.FinishDirectResolve(resolve, true);
   scaled.RequestTextures(1);
   CHECK(scaled.loads == loads);
+
+  // The CPU write makes the memory unscaled, a resolve that skips it makes it scaled again.
+  WriteFromCpu(scaled_shared, address, resolve.copy_dest_extent_length);
+  REQUIRE(scaled.PrepareDirectResolve(resolve, 64, 64));
+  scaled.FinishDirectResolve(resolve, false);
+  // Looks the texture up again.
+  scaled.BeginFrame();
+  scaled.RequestTextures(1);
+  CHECK(scaled.BoundTexture(0)->GetKey().scaled_resolve == 1);
+  CHECK(scaled.loads == loads);
 }
 
 REX_TEST_CASE("The copies of a direct resolve fill the edge the half-pixel offset leaves out",
