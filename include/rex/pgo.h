@@ -1,55 +1,29 @@
-#pragma once
 /**
- * Profile-guided optimization support (REXGLUE_PGO=GENERATE builds, Linux).
+ * @file        rex/pgo.h
+ * @brief       Saves the profile of an instrumented build (REXGLUE_PGO=GENERATE, Linux)
  *
- * Each instrumented shared library carries its own copy of the clang profile
- * runtime, with hidden symbols, so WriteModuleProfile writes the counters of
- * the library whose code calls it. Writing periodically means the data
- * survives the game being killed rather than exited (Steam, a crash).
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
  */
 
-#if defined(__linux__)
+#pragma once
 
-#include <unistd.h>
+#ifdef REXGLUE_PGO_GENERATE
 
-#include <string>
-
-extern "C" {
-int __llvm_profile_write_file(void) __attribute__((weak));
-void __llvm_profile_reset_counters(void) __attribute__((weak));
-void __llvm_profile_set_filename(const char*) __attribute__((weak));
-}
+#include <rex/platform.h>
+#include <rex/types.h>
 
 namespace rex::pgo {
 
-// Merges this library's counters since the last call into
-// rex-pgo-<module signature>.profraw next to the executable, then resets them
-// (so the next call adds only new counts). Returns false when the library is
-// not instrumented.
-static inline bool WriteModuleProfile() {
-  if (!__llvm_profile_write_file || !__llvm_profile_reset_counters) {
-    return false;
-  }
-  static std::string filename;
-  if (filename.empty() && __llvm_profile_set_filename) {
-    char exe[4096];
-    const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-    std::string dir;
-    if (n > 0) {
-      exe[n] = 0;
-      dir.assign(exe);
-      dir.resize(dir.rfind('/') + 1);
-    }
-    // %m: one file per instrumented library, merged into on each write.
-    filename = dir + "rex-pgo-%m.profraw";
-    __llvm_profile_set_filename(filename.c_str());
-  }
-  if (__llvm_profile_write_file() == 0) {
-    __llvm_profile_reset_counters();
-  }
-  return true;
-}
+/**
+ * Adds the counters that each loaded SDK library collected since the last call to
+ * rex-pgo-<signature of the library>.profraw next to the program, then resets them. The profile
+ * runtime writes only at exit, so without calls a killed game loses its data. One thread at a time.
+ *
+ * @return How many libraries saved their profile.
+ */
+REX_API u32 WriteProfiles();
 
 }  // namespace rex::pgo
 
-#endif  // __linux__
+#endif

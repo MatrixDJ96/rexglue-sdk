@@ -36,6 +36,8 @@
 #include <atomic>
 #include <cstdint>
 
+#include <rex/platform.h>
+
 namespace rex::perf {
 
 enum class FrameZone : uint32_t {
@@ -118,37 +120,37 @@ struct FrameRecorderCursor {
 extern "C" {
 // The level is read on every section, so callers load it through this pointer
 // and skip the call when the recorder is off.
-const std::atomic<uint32_t>* rex_frame_recorder_level_ptr();
+REX_API const std::atomic<uint32_t>* rex_frame_recorder_level_ptr();
 // 0 off, 1 frame sections, 2 frame sections and the sections inside each draw.
-void rex_frame_recorder_set_level(uint32_t level);
+REX_API void rex_frame_recorder_set_level(uint32_t level);
 
-void rex_frame_zone_begin(rex::perf::FrameZoneScope* scope, uint32_t zone);
-void rex_frame_zone_end(rex::perf::FrameZoneScope* scope);
+REX_API void rex_frame_zone_begin(rex::perf::FrameZoneScope* scope, uint32_t zone);
+REX_API void rex_frame_zone_end(rex::perf::FrameZoneScope* scope);
 // Column name of a section, such as "draw", or "" when out of range.
-const char* rex_frame_zone_name(uint32_t zone);
+REX_API const char* rex_frame_zone_name(uint32_t zone);
 
 // Ends the current frame. Call from one thread, at the guest swap.
-void rex_frame_recorder_end_frame();
+REX_API void rex_frame_recorder_end_frame();
 // The same, with what the host did during the frame (null for none).
-void rex_frame_recorder_end_frame_events(const rex::perf::FrameEventCounts* events);
+REX_API void rex_frame_recorder_end_frame_events(const rex::perf::FrameEventCounts* events);
 
 // Copies the frames recorded since `cursor` last read, oldest first, into
 // `out`, at most `max_frames` of them, and moves the cursor past them. Returns
 // the number copied: call again while it returns `max_frames`. Frames the ring
 // overwrote before they were read are added to cursor->dropped.
-uint32_t rex_frame_recorder_read(rex::perf::FrameRecorderCursor* cursor,
-                                 rex::perf::FrameRecord* out, uint32_t max_frames);
+REX_API uint32_t rex_frame_recorder_read(rex::perf::FrameRecorderCursor* cursor,
+                                         rex::perf::FrameRecord* out, uint32_t max_frames);
 
 // Writes the recorded frames, oldest first, to a CSV file at `path_utf8`.
 // With `wait` 0 the file is written on its own thread and the call returns at
 // once. Returns the number of frames taken, 0 when nothing is recorded.
-uint32_t rex_frame_recorder_dump(const char* path_utf8, uint32_t wait);
+REX_API uint32_t rex_frame_recorder_dump(const char* path_utf8, uint32_t wait);
 // Fills `out` from the last `last_frames` rows (0 means all of them). Returns
 // the number of rows used.
-uint32_t rex_frame_recorder_summary(uint32_t last_frames, rex::perf::FrameSummary* out);
+REX_API uint32_t rex_frame_recorder_summary(uint32_t last_frames, rex::perf::FrameSummary* out);
 // Forgets every recorded frame. `capacity` is the number of frames to keep, 0
 // for the default.
-void rex_frame_recorder_reset(uint32_t capacity);
+REX_API void rex_frame_recorder_reset(uint32_t capacity);
 }
 
 namespace rex::perf {

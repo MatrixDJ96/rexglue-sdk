@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Generate the four-lane form of the scalar Fable II terrain shader.
 
-Reads src/graphics/fable2/fable2_terrain_tess_vs.inc (one vertex per call) and
+Reads src/gpu/xenos/fable2/fable2_terrain_tess_vs.inc (one vertex per call) and
 writes the same statements on four-lane Clang vectors (four vertices per call),
 for RunTerrainTessVSSimd in fable2_terrain_tess.cpp. The build runs this script
-(src/graphics/CMakeLists.txt) and writes the result into the build folder, so
+(src/gpu/xenos/CMakeLists.txt) and writes the result into the build folder, so
 the generated file is never checked in.
 
 Written by darokk (darokk/rexglue-sdk dd39e5c25e), adapted by NSA88.
@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 default_source = (
-    Path(__file__).resolve().parents[1] / "src/graphics/fable2/fable2_terrain_tess_vs.inc"
+    Path(__file__).resolve().parents[1] / "src/gpu/xenos/fable2/fable2_terrain_tess_vs.inc"
 )
 
 

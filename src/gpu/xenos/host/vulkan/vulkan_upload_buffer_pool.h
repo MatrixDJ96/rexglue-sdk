@@ -1,0 +1,82 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2020 Ben Vanik. All rights reserved.                             *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ *
+ * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+ */
+
+#pragma once
+
+#include "gpu/xenos/host/graphics_upload_buffer_pool.h"
+#include "gpu/xenos/host/vulkan/vulkan_device.h"
+
+namespace rex {
+namespace gpu {
+namespace vulkan {
+
+class VulkanUploadBufferPool : public GraphicsUploadBufferPool {
+ public:
+  /**
+   * Creates the pool.
+   *
+   * The page size is rounded up to nonCoherentAtomSize, so map and flush ranges must be clamped
+   * to the allocation size.
+   *
+   * @param vulkan_device The device to allocate on.
+   * @param usage The buffer usage flags.
+   * @param page_size The page size in bytes before rounding.
+   * @param buffer_tail_size Bytes at the end of the buffer of each page that are never handed out,
+   *                         so a descriptor with a fixed range larger than an allocation (dynamic
+   *                         uniform buffers) stays within the buffer.
+   */
+  VulkanUploadBufferPool(const VulkanDevice* vulkan_device, VkBufferUsageFlags usage,
+                         size_t page_size = kDefaultPageSize, size_t buffer_tail_size = 0);
+
+  u8* Request(u64 submission_index, size_t size, size_t alignment, VkBuffer& buffer_out,
+              VkDeviceSize& offset_out);
+  u8* RequestPartial(u64 submission_index, size_t size, size_t alignment, VkBuffer& buffer_out,
+                     VkDeviceSize& offset_out, VkDeviceSize& size_out);
+
+ protected:
+  std::unique_ptr<Page> CreatePageImplementation() override;
+
+  void FlushPageWrites(Page* page, size_t offset, size_t size) override;
+
+ private:
+  struct VulkanPage : public Page {
+    /**
+     * Creates the page and takes ownership of the buffer, memory and mapping.
+     *
+     * @param vulkan_device The owning device.
+     * @param buffer The page buffer.
+     * @param memory The buffer memory.
+     * @param mapping The mapped pointer of the memory.
+     */
+    VulkanPage(const VulkanDevice* vulkan_device, VkBuffer buffer, VkDeviceMemory memory,
+               void* mapping)
+        : vulkan_device(vulkan_device), buffer(buffer), memory(memory), mapping(mapping) {}
+    ~VulkanPage() override;
+    const VulkanDevice* vulkan_device;
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    void* mapping;
+  };
+
+  const VulkanDevice* vulkan_device_;
+
+  VkDeviceSize allocation_size_;
+  static constexpr u32 kMemoryTypeUnknown = UINT32_MAX;
+  static constexpr u32 kMemoryTypeUnavailable = kMemoryTypeUnknown - 1;
+  u32 memory_type_ = UINT32_MAX;
+
+  VkBufferUsageFlags usage_;
+  size_t buffer_tail_size_;
+};
+
+}  // namespace vulkan
+}  // namespace gpu
+}  // namespace rex
