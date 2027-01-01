@@ -1,0 +1,48 @@
+name: Linux check
+on:
+  push:
+    branches: [ci/linux]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: debug, config: Debug, flags: "-DREXGLUE_VERIFY_HEADERS=ON"}
+          - {name: release, config: RelWithDebInfo, flags: ""}
+          - {name: pgo, config: Release, flags: "-DREXGLUE_PGO=GENERATE"}
+          - {name: lto, config: Release, flags: "-DREXGLUE_LTO=ON -DREXGLUE_GPU_LINE_TABLES=ON -DREXGLUE_REGISTER_PACKAGE=OFF"}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {submodules: recursive, fetch-depth: 0, fetch-tags: true}
+      - uses: ./.github/actions/setup-toolchain
+        with: {platform: linux-amd64}
+      - uses: hendrikmuhs/ccache-action@v1.2.27
+        with: {variant: sccache, key: "check-${{ matrix.name }}"}
+      - name: Checks
+        if: matrix.name == 'debug'
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install -r tools/requirements-dev.txt && export PATH=/tmp/v/bin:$PATH
+          find include src tests -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.c' \) | xargs clang-format --dry-run --Werror
+          python tools/check_cmake.py
+      - run: cmake --preset linux-amd64 -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DREXGLUE_BUILD_TESTS=ON -DREXGLUE_GCC_INSTALL_DIR=$REXGLUE_GCC_INSTALL_DIR ${{ matrix.flags }}
+        if: ${{ !cancelled() }}
+      - run: cmake --build out/build/linux-amd64 --config ${{ matrix.config }} --parallel -- -k 0
+        if: ${{ !cancelled() }}
+      - run: cmake --build out/build/linux-amd64 --config ${{ matrix.config }} --target unit_tests --parallel -- -k 0
+        if: ${{ !cancelled() }}
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: |
+          set +e; ulimit -c 0
+          exe=$(find "$PWD/out" -type f -name 'unit_tests*' -perm -u+x | grep -v CMakeFiles | head -5); echo "$exe"; exe=$(echo "$exe" | head -1); [ -n "$exe" ] || exit 1
+          cd "$(dirname "$exe")"; export LC_ALL=C.UTF-8
+          timeout 1200 "$exe" '~[sdl3]~[.]' --benchmark-samples 1 --benchmark-no-analysis --benchmark-warmup-time 0 -o /tmp/t.log >/tmp/out.log 2>&1; s=$?
+          echo "exit $s"; tail -c 1500 /tmp/out.log; grep -aE 'FAILED:|test cases:|All tests|SIG' -B12 /tmp/t.log | tail -150; ls ./*.profraw 2>/dev/null | head; exit $s
+      - name: Install
+        if: ${{ !cancelled() && matrix.name != 'debug' }}
+        run: cmake --build out/build/linux-amd64 --config ${{ matrix.config }} --target install --parallel | tail -3
