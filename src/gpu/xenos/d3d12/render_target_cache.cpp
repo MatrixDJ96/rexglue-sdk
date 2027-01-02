@@ -82,7 +82,7 @@ namespace shaders {
 
 namespace {
 
-/** Root constants of resolve_direct_convert.cs.hlsl. */
+/** Root constants of resolve_direct_convert.hlsli. */
 struct DirectConvertConstants {
   i32 source_offset[2];
   u32 size[2];

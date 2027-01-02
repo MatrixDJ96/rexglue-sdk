@@ -9,22 +9,6 @@
 //   20e4 as the EDRAM dump stores it, then decoded as the k_24_8_FLOAT texture
 //   load does.
 // The same conversion as the GLSL shader of the Vulkan render target cache.
-//
-// Compile (from this directory):
-//   fxc /nologo /T cs_5_1 /E main /O3 /D XE_DEPTH=0 /D XE_MSAA=0
-//       /Vn kResolveDirectConvertHDRCS
-//       /Fh bytecode/d3d12_5_1/resolve_direct_convert_hdr_cs.h
-//       resolve_direct_convert.cs.hlsl
-//   and likewise with XE_MSAA=1 (resolve_direct_convert_hdr_msaa_cs), XE_DEPTH=1
-//   (resolve_direct_convert_depth_cs), and both (resolve_direct_convert_depth_msaa_cs),
-//   then clang-format the generated headers.
-
-#ifndef XE_DEPTH
-#define XE_DEPTH 0
-#endif
-#ifndef XE_MSAA
-#define XE_MSAA 0
-#endif
 
 cbuffer XeDirectConvertConstants : register(b0) {
   int2 xe_direct_convert_source_offset;

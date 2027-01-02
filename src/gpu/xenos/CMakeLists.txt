@@ -203,6 +203,7 @@ set(REXGPU_XENOS_D3D12_SHADERS
     shaders/adaptive_quad.hs=kAdaptiveQuadHS
     shaders/adaptive_triangle.hs=kAdaptiveTriangleHS
     shaders/clear_uint2.ps=kClearUInt2PS
+    shaders/color_grade.cs=kColorGradeCS
     shaders/continuous_line_1cp.hs=kContinuousLine1CPHS
     shaders/continuous_line_2cp.hs=kContinuousLine2CPHS
     shaders/continuous_quad_1cp.hs=kContinuousQuad1CPHS
@@ -217,6 +218,10 @@ set(REXGPU_XENOS_D3D12_SHADERS
     shaders/discrete_triangle_3cp.hs=kDiscreteTriangle3CPHS
     shaders/float24_round.ps=kFloat24RoundPS
     shaders/float24_truncate.ps=kFloat24TruncatePS
+    shaders/resolve_direct_convert_depth.cs=kResolveDirectConvertDepthCS
+    shaders/resolve_direct_convert_depth_msaa.cs=kResolveDirectConvertDepthMSAACS
+    shaders/resolve_direct_convert_hdr.cs=kResolveDirectConvertHDRCS
+    shaders/resolve_direct_convert_hdr_msaa.cs=kResolveDirectConvertHDRMSAACS
     shaders/tessellation_adaptive.vs=kTessellationAdaptiveVS
     shaders/tessellation_indexed.vs=kTessellationIndexedVS
     shaders/texture_load_bgrg8_rgbg8.cs=kTextureLoadBGRG8RGBG8CS
