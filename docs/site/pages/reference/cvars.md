@@ -754,6 +754,7 @@ These names have no setting. The registry ignores a value set under one of them,
 | `xenos.present_from_non_ui_thread` | Nothing. Presentation no longer depends on a setting. |
 | `gpu.vulkan.cube_map_edge_filtering_off` | Nothing. A cube map filter never crosses the edges of a face. |
 | `xenos.vulkan_cube_map_edge_filtering_off` | Nothing. A cube map filter never crosses the edges of a face. |
+| `gpu.d3d12.dxbc_clamp_relative_float_constants` | Nothing. The index of a float constant always stays in range. |
 | `gpu.xenos.allow_invalid_fetch_constants` | Nothing. A fetch reads its fetch constant whatever the type of the constant. |
 | `xenos.allow_invalid_fetch_constants` | Nothing. A fetch reads its fetch constant whatever the type of the constant. |
 

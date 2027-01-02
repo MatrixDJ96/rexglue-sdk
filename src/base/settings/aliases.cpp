@@ -242,6 +242,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"video_driver", ""},
     {"gpu.vulkan.cube_map_edge_filtering_off", ""},
     {"xenos.vulkan_cube_map_edge_filtering_off", ""},
+    {"gpu.d3d12.dxbc_clamp_relative_float_constants", ""},
     {"gpu.xenos.allow_invalid_fetch_constants", ""},
     {"xenos.allow_invalid_fetch_constants", ""},
 };
